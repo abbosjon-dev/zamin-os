@@ -219,6 +219,7 @@ pub struct Input {
     pub bc: Option<u32>,
     pub fg: Option<u32>,
     pub phc: Option<u32>, // ::placeholder rangi
+    pub invis: bool,      // CSS bilan körinmas (opacity: 0, display: none) — çizilmaydi
 }
 
 #[derive(Clone)]
@@ -2735,6 +2736,17 @@ impl P {
         let size = attr(tag, "size").and_then(|v| v.parse().ok()).unwrap_or(if kind == 0 || kind == 3 { 20 } else { 0 });
         // CSS dan maydon ranglari (input[type=password], .forma input …)
         let (mut bg, mut bc, mut fg, mut phc) = (None, None, None, None);
+        // opacity: 0 / display: none (masalan, menyu oçgiçi bölgan yaşirin checkbox lar)
+        let mut invis = false;
+        if !matches!(kind, 0 | 3 | 4) && self.rules.len() > 8 {
+            let tname = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("input").to_ascii_lowercase();
+            let id = attr(tag, "id").unwrap_or_default();
+            let classes: Vec<String> = attr(tag, "class").map(|c| c.split_whitespace().map(String::from).collect()).unwrap_or_default();
+            let attrs = if self.need.0 { all_attrs(tag) } else { Vec::new() };
+            let parent = self.top();
+            let st = self.style_for(&parent, &self.top_vars(), &tname, &id, &classes, &attrs, attr(tag, "style").as_deref()).0;
+            invis = st.opacity <= 0.01 || st.hidden;
+        }
         if matches!(kind, 0 | 3) {
             let tname = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("input").to_ascii_lowercase();
             let id = attr(tag, "id").unwrap_or_default();
@@ -2742,6 +2754,7 @@ impl P {
             let attrs = if self.need.0 { all_attrs(tag) } else { Vec::new() };
             let parent = self.top();
             let st = self.style_for(&parent, &self.top_vars(), &tname, &id, &classes, &attrs, attr(tag, "style").as_deref()).0;
+            invis = st.opacity <= 0.01 || st.hidden;
             bg = st.bg;
             bc = st.bc.filter(|_| st.bw > 0.0);
             fg = st.color.filter(|c| Some(*c) != parent.color);
@@ -2766,12 +2779,13 @@ impl P {
             bc,
             fg,
             phc,
+            invis,
         });
         (self.doc.inputs.len() - 1) as u16
     }
     /// Maydonni joriy blokka qöyadi.
     fn input_span(&mut self, idx: u16) {
-        if self.doc.inputs[idx as usize].kind == 4 || (self.hidden() && self.cur.as_ref().is_some_and(|b| !b.hidden)) {
+        if self.doc.inputs[idx as usize].kind == 4 || self.doc.inputs[idx as usize].invis || (self.hidden() && self.cur.as_ref().is_some_and(|b| !b.hidden)) {
             return;
         }
         if self.cur.is_none() {
@@ -3176,12 +3190,12 @@ impl P {
     }
     /// background-image url xeşi → haqiqiy manzil (qoidalar yoki inline style dan) — doc.bgurls ga.
     fn note_bg_url(&mut self, h: u64, inline: Option<&str>) {
-        if self.doc.bgurls.len() >= 32 || self.doc.bgurls.iter().any(|u| css::name_hash(u) == h) {
+        if self.doc.bgurls.len() >= 64 || self.doc.bgurls.iter().any(|u| css::name_hash(u) == h) {
             return;
         }
         let found = inline
             .and_then(|st| css::extract_url(st).filter(|u| css::name_hash(u) == h))
-            .or_else(|| self.rules.iter().flat_map(|r| r.decls.iter()).filter(|(k, _)| k.starts_with("background")).find_map(|(_, v)| css::extract_url(v).filter(|u| css::name_hash(u) == h)));
+            .or_else(|| self.rules.iter().flat_map(|r| r.decls.iter()).filter(|(k, _)| k.starts_with("background") || k.contains("mask")).find_map(|(_, v)| css::extract_url(v).filter(|u| css::name_hash(u) == h)));
         if let Some(u) = found {
             self.doc.bgurls.push(u);
         }

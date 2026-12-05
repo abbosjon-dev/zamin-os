@@ -11270,7 +11270,7 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         // <img> manbalari va CSS background-image: url(...) lar
         let srcs: Vec<String> = doc.blocks.iter().filter(|b| b.kind == HK::Img && !b.src.is_empty()).map(|b| b.src.clone()).chain(doc.bgurls.iter().cloned()).collect();
         for src in srcs {
-            if seen.contains(&src) || seen.len() >= 32 {
+            if seen.contains(&src) || seen.len() >= 120 {
                 continue;
             }
             seen.push(src.clone());
@@ -11876,8 +11876,12 @@ fn web_poll(windows: &mut [Window]) -> bool {
                 }
             }
             drop(q);
-            if w.img_jobs.is_empty() && !w.images.is_empty() && !w.status.contains(" rasm") {
-                w.status = alloc::format!("{} · {} rasm", w.status, w.images.len());
+            if w.img_jobs.is_empty() && !w.images.is_empty() {
+                // eski " · N rasm" bölagi yangilanadi
+                let parts: Vec<&str> = w.status.split(" · ").filter(|p| !p.ends_with(" rasm")).collect();
+                let mut st = parts.join(" · ");
+                st.push_str(&alloc::format!(" · {} rasm", w.images.len()));
+                w.status = st;
             }
         }
         // JS fetch(): yangi sörovlarni navbatga, tayyorlarini promise larga
@@ -14632,6 +14636,20 @@ fn draw_browser(win: &Window) {
                     continue;
                 }
                 let mut stops = [(0u32, 0u16); crate::css::GRAD_MAX];
+                // mask-image: fon rangi faqat niqob (ikonka) şaklida — quti özi bo'yalmaydi
+                if let Some((ii, _)) = d.bgimg.filter(|(_, g)| g.mask) {
+                    let col = d.fill.or(d.grad.map(|g| g.stops[0].0)).unwrap_or(0x202122);
+                    if let Some((_, im)) = web.images.get(ii as usize) {
+                        let (iw, ih) = (im.w.max(1), im.h.max(1));
+                        let s = (d.w as f32 / iw as f32).min(d.h as f32 / ih as f32);
+                        let (tw, th) = (((iw as f32 * s) as usize).max(1), ((ih as f32 * s) as usize).max(1));
+                        let ox = (d.w as isize - tw as isize) / 2;
+                        let oy = (d.h as isize - th as isize) / 2;
+                        let by = py0 as isize + d.y as isize - sc as isize;
+                        gfx::mask_image((px0 + d.x) as isize, by, d.w, d.h, tw, th, ox, oy, iw, ih, &im.px, fade(col));
+                    }
+                    continue;
+                }
                 let fill = match (d.grad.as_ref().filter(|g| g.n >= 2), d.fill) {
                     (Some(g), _) => {
                         let n = g.n as usize;

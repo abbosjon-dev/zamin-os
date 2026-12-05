@@ -203,6 +203,7 @@ pub struct BgImg {
     pub w: f32,
     pub pos: u8,
     pub rep: bool,
+    pub mask: bool, // mask-image: rasm yorug'ligi niqob, fon rangi bilan bo'yaladi (ikonkalar)
 }
 
 /// "url(\"a.png\")" → "a.png".
@@ -3018,9 +3019,15 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 s.color = Some(c);
             }
         }
+        // mask-image: url(ikonka.svg) — fon rangi faqat ikonka şakli içida körinadi
+        "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" if low.contains("url(") => {
+            if let Some(u) = extract_url(val) {
+                s.bx.bgimg = Some(BgImg { url: name_hash(&u), size: 2, w: 0.0, pos: 4, rep: false, mask: true });
+            }
+        }
         "background-image" if low.contains("url(") && !low.contains("gradient(") => {
             if let Some(u) = extract_url(val) {
-                s.bx.bgimg = Some(BgImg { url: name_hash(&u), size: 0, w: 0.0, pos: 0, rep: true });
+                s.bx.bgimg = Some(BgImg { url: name_hash(&u), size: 0, w: 0.0, pos: 0, rep: true, mask: false });
             }
         }
         "background-image" => {
@@ -3043,7 +3050,7 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                         None => (after.as_str(), ""),
                     };
                     let (size, w) = if size_part.is_empty() { (0, 0.0) } else { bg_size(size_part, s.size) };
-                    s.bx.bgimg = Some(BgImg { url: name_hash(&u), size, w, pos: bg_pos(pos_part), rep: !after.contains("no-repeat") });
+                    s.bx.bgimg = Some(BgImg { url: name_hash(&u), size, w, pos: bg_pos(pos_part), rep: !after.contains("no-repeat"), mask: false });
                     if let Some(c) = after.split_whitespace().find_map(parse_color) {
                         s.bg = Some(c);
                     }

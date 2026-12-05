@@ -1549,6 +1549,41 @@ pub fn backend() -> &'static str {
 /// CSS background-image: rasm qutiga (bx, by — ekranda, manfiy bölişi mumkin; bw × bh) `tw × th` ölçamda,
 /// quti içidagi (ox, oy) siljişda çiziladi; `rep` — butun quti böyiça takrorlanadi.
 #[allow(clippy::too_many_arguments)]
+/// mask-image: rasm (oq fonda qora ikonka) yorug'ligi niqob — `color` faqat şakl içida.
+#[allow(clippy::too_many_arguments)]
+pub fn mask_image(bx: isize, by: isize, bw: usize, bh: usize, tw: usize, th: usize, ox: isize, oy: isize, iw: usize, ih: usize, px: &[u32], color: Color) {
+    if iw == 0 || ih == 0 || tw == 0 || th == 0 || bw == 0 || bh == 0 {
+        return;
+    }
+    let g = FB.lock();
+    let Some(f) = g.as_ref() else { return };
+    let x0 = bx.max(CLIP_X0.load(Ordering::Relaxed) as isize).max(0);
+    let y0 = by.max(CLIP_Y0.load(Ordering::Relaxed) as isize).max(0);
+    let x1 = (bx + bw as isize).min(CLIP_X1.load(Ordering::Relaxed).min(isize::MAX as usize) as isize).min(f.w as isize);
+    let y1 = (by + bh as isize).min(CLIP_Y1.load(Ordering::Relaxed).min(isize::MAX as usize) as isize).min(f.h as isize);
+    let (tw, th) = (tw as isize, th as isize);
+    for y in y0..y1 {
+        let ry = y - by - oy;
+        if ry < 0 || ry >= th {
+            continue;
+        }
+        let row = (ry as usize * ih / th as usize).min(ih - 1) * iw;
+        for x in x0..x1 {
+            let rx = x - bx - ox;
+            if rx < 0 || rx >= tw {
+                continue;
+            }
+            if let Some(&c) = px.get(row + (rx as usize * iw / tw as usize).min(iw - 1)) {
+                let l = ((c >> 16 & 0xff) * 77 + (c >> 8 & 0xff) * 150 + (c & 0xff) * 29) >> 8;
+                let a = 255 - l.min(255);
+                if a > 8 {
+                    blend(f, x as usize, y as usize, color, a);
+                }
+            }
+        }
+    }
+}
+
 pub fn bg_image(bx: isize, by: isize, bw: usize, bh: usize, tw: usize, th: usize, ox: isize, oy: isize, rep: bool, iw: usize, ih: usize, px: &[u32]) {
     if iw == 0 || ih == 0 || tw == 0 || th == 0 || bw == 0 || bh == 0 {
         return;
