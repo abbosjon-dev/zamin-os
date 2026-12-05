@@ -11207,6 +11207,7 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         let text = crate::html::decode_bytes(&bytes, &ct);
         // Bir xil manbali <iframe src> — ichki hujjat yuklanib srcdoc sifatida qöşiladi
         let text = inline_frames(&text, &final_url, 2);
+        crate::println!("[veb ] HTML {} KB, {} ms", text.len() / 1024, crate::timer::uptime_ms() - t0);
         // Tashqi CSS
         let mut css = String::new();
         for href in crate::html::stylesheet_links(&text).into_iter().take(4) {
@@ -11233,7 +11234,9 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
             }
         }
         let css = if imported.is_empty() { css } else { imported + &css };
+        crate::println!("[veb ] CSS {} KB, {} ms", css.len() / 1024, crate::timer::uptime_ms() - t0);
         let doc = crate::html::parse_with(&text, &css);
+        crate::println!("[veb ] tahlil: {} blok, {} element, {} ms", doc.blocks.len(), doc.elems.len(), crate::timer::uptime_ms() - t0);
         // Skriptlar (tartib saqlanadi)
         for s in doc.scripts.iter().take(12) {
             match s {
@@ -11258,6 +11261,7 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
             }
         }
         // Rasmlar
+        crate::println!("[veb ] skriptlar: {}, {} ms", scripts.len(), crate::timer::uptime_ms() - t0);
         let mut seen: Vec<String> = Vec::new();
         // <img> manbalari va CSS background-image: url(...) lar
         let srcs: Vec<String> = doc.blocks.iter().filter(|b| b.kind == HK::Img && !b.src.is_empty()).map(|b| b.src.clone()).chain(doc.bgurls.iter().cloned()).collect();

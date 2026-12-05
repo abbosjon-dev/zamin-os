@@ -191,7 +191,9 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
     if !local && !super::is_configured() && !super::dhcp::configure() {
         return Err(String::from("Tarmoq ulanmagan (DHCP manzil bermadi)"));
     }
+    let t_dns = crate::timer::uptime_ms();
     let ip = dns::resolve(&u.host).ok_or_else(|| format!("{} — DNS topilmadi", u.host))?;
+    crate::println!("[http] {} {}{} — DNS {:?} {} ms", method, u.host, u.path.get(..u.path.len().min(60)).unwrap_or(""), ip, crate::timer::uptime_ms() - t_dns);
     let host_hdr = if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
     let mut req = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ZaminBrauzer/{}\r\nAccept: text/html, application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
@@ -214,6 +216,7 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
     let start = crate::timer::uptime_ms();
     if u.https {
         let id = tls::connect(ip, u.port, &u.host).ok_or_else(|| format!("{} — TLS ulanib bölmadi", u.host))?;
+        crate::println!("[http] TLS tayyor {} ms", crate::timer::uptime_ms() - start);
         tls::send(id, &req);
         loop {
             let d = tls::recv(id, 65536);
@@ -226,6 +229,7 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
             }
         }
         tls::close(id);
+        crate::println!("[http] javob {} KB, {} ms", raw.len() / 1024, crate::timer::uptime_ms() - start);
     } else {
         let id = tcp::connect(ip, u.port).ok_or_else(|| format!("{}:{} — ulanib bölmadi", u.host, u.port))?;
         tcp::send(id, &req);

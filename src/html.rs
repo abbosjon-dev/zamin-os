@@ -2152,6 +2152,7 @@ struct P {
     next_after: u32,                 // oçilayotgan elementdan keyingi aka-ukalar soni (oldindan körilgan)
     next_after_t: u32,               // ... şu turdagilari
     next_empty: bool,                // oçilayotgan element böş (:empty)
+    sibs: Option<BTreeMap<usize, (u32, u32)>>, // sibling_counts keşi
 }
 
 impl P {
@@ -3474,7 +3475,7 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
     let rules: Vec<Rule> = rules.to_vec();
     let dynb = rules.iter().any(|r| r.sel.iter().any(|ch| ch.last().is_some_and(|c| c.hover || c.focus != 0))) || css::has_pseudo_kind(&rules, 1);
     let pe_more = (css::has_pe(&rules, css::PE_FIRST_LETTER) as u8) | ((css::has_pe(&rules, css::PE_MARKER) as u8) << 1) | ((css::has_pe(&rules, css::PE_PLACEHOLDER) as u8) << 2) | ((css::has_pe(&rules, css::PE_FIRST_LINE) as u8) << 3);
-    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, pse: false };
+    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, pse: false, sibs: None };
     p.need = css::needs(&p.rules);
     p.pse = css::has_pseudo(&p.rules);
     // content: attr(…) — element atributlari saqlanişi kerak
@@ -3529,7 +3530,13 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
             }
             if p.need.2 && !closing {
                 let void = VOID.contains(&name.as_str()) || t.ends_with('/');
-                (p.next_after, p.next_after_t) = count_after(src, i, &name, void);
+                if p.sibs.is_none() {
+                    p.sibs = Some(sibling_counts(src));
+                }
+                (p.next_after, p.next_after_t) = match p.sibs.as_ref().and_then(|m| m.get(&i)) {
+                    Some(&x) => x,
+                    None => count_after(src, i, &name, void),
+                };
                 p.next_empty = !void && src[i..].strip_prefix("</").is_some_and(|r| r.len() >= name.len() && r.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes()));
             }
             // <iframe srcdoc="…">: qiymat ajratiladi, qolgan atributlar odatdagiday öqiladi
@@ -4213,6 +4220,76 @@ fn all_attrs(tag: &str) -> Vec<(String, String)> {
 
 /// Oldindan körib: `from` da boşlangan `name` elementidan keyin ota içida neçta aka-uka element bor
 /// (:last-child, :nth-last-child uçun). Juda uzun / tugamagan hujjatda — u32::MAX (nomaʼlum).
+/// Barça elementlar uçun keyingi aka-ukalar soni (count_after natijasi) — bitta öçişda.
+/// Kalit — boşlang'iç teg '>' dan keyingi örin. Katta sahifalarda count_after har bir
+/// element uçun 400 KB gaça oldinga qarardi (O(n²), Vikipediyada ~37 s).
+fn sibling_counts(src: &str) -> BTreeMap<usize, (u32, u32)> {
+    let b = src.as_bytes();
+    let low_raw = |n: &str| matches!(n, "script" | "style" | "textarea" | "select" | "svg" | "noscript" | "template" | "title");
+    let implied = |n: &str| matches!(n, "li" | "p" | "option" | "dt" | "dd");
+    let mut out = BTreeMap::new();
+    // har bir oçiq element: (teg, bolalar röyxati [(kalit, teg)])
+    let mut stack: Vec<(String, Vec<(usize, String)>)> = alloc::vec![(String::new(), Vec::new())];
+    let fin = |kids: Vec<(usize, String)>, out: &mut BTreeMap<usize, (u32, u32)>| {
+        let n = kids.len();
+        for (k, (key, tag)) in kids.iter().enumerate() {
+            let same = kids[k + 1..].iter().filter(|x| x.1 == *tag).count();
+            out.insert(*key, ((n - 1 - k) as u32, same as u32));
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let Some(lt) = src[i..].find('<').map(|j| i + j) else { break };
+        if src[lt..].starts_with("<!--") {
+            i = src[lt..].find("-->").map(|j| lt + j + 3).unwrap_or(b.len());
+            continue;
+        }
+        let Some(gt) = tag_end_quoted(src, lt).or_else(|| src[lt..].find('>').map(|j| lt + j)) else { break };
+        let tag = &src[lt + 1..gt];
+        i = gt + 1;
+        let closing = tag.starts_with('/');
+        let t = tag.trim_start_matches('/');
+        let tn: String = t.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':').collect::<String>().to_ascii_lowercase();
+        if tn.is_empty() || !tn.as_bytes()[0].is_ascii_alphabetic() {
+            continue;
+        }
+        if closing {
+            if let Some(k) = stack.iter().skip(1).rposition(|x| x.0 == tn).map(|k| k + 1) {
+                while stack.len() > k {
+                    let (_, kids) = stack.pop().unwrap_or_default();
+                    fin(kids, &mut out);
+                }
+            }
+            continue;
+        }
+        if implied(&tn) && stack.len() > 1 && stack.last().is_some_and(|x| x.0 == tn) {
+            let (_, kids) = stack.pop().unwrap_or_default();
+            fin(kids, &mut out);
+        }
+        if let Some(top) = stack.last_mut() {
+            top.1.push((i, tn.clone()));
+        }
+        let v = VOID.contains(&tn.as_str()) || t.ends_with('/');
+        if !v {
+            if low_raw(&tn) {
+                let close = alloc::format!("</{}", tn);
+                i = match find_ci(src, i, &close) {
+                    Some(e) => src[e..].find('>').map(|j| e + j + 1).unwrap_or(b.len()),
+                    None => b.len(),
+                };
+                continue;
+            }
+            if stack.len() < 512 {
+                stack.push((tn, Vec::new()));
+            }
+        }
+    }
+    while let Some((_, kids)) = stack.pop() {
+        fin(kids, &mut out);
+    }
+    out
+}
+
 fn count_after(src: &str, from: usize, name: &str, void: bool) -> (u32, u32) {
     let b = src.as_bytes();
     let low_raw = |n: &str| matches!(n, "script" | "style" | "textarea" | "select" | "svg" | "noscript" | "template" | "title");
@@ -4229,7 +4306,10 @@ fn count_after(src: &str, from: usize, name: &str, void: bool) -> (u32, u32) {
     }
     // oçiq teglar steki: boşida elementning özi; böşalganda — ota darajasidamiz
     let mut stack: Vec<String> = if void { Vec::new() } else { alloc::vec![String::from(name)] };
-    let limit = from.saturating_add(400_000).min(b.len());
+    let mut limit = from.saturating_add(400_000).min(b.len());
+    while limit < b.len() && !src.is_char_boundary(limit) {
+        limit -= 1; // UTF-8 belgisi örtasida kesilmasin
+    }
     let mut i = from;
     let mut n = 0u32;
     let mut same = 0u32;
