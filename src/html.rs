@@ -1445,25 +1445,48 @@ impl Doc {
         if !css::has_has(&self.rules) {
             return;
         }
+        // Faqat :has() şarti haqiqatan bajarilgan elementlar (va ular ostidagi mos nomzodlar) qayta uslublanadi.
+        let hs = css::has_chains(&self.rules);
         let n = self.elems.len().min(6000);
-        let mut todo: Vec<usize> = Vec::new();
+        let mut todo = alloc::vec![false; n];
         for k in 0..n {
             let e = &self.elems[k];
-            let (own, kids) = css::has_target(&self.rules, &e.tag, &e.id, &e.classes);
-            if own && !todo.contains(&k) {
-                todo.push(k);
-            }
-            if kids {
-                let mut j = k + 1;
-                while j < n && self.within(j as u16, k as u16) {
-                    if !todo.contains(&j) {
-                        todo.push(j);
+            let me0 = ElRef { tag: &e.tag, id: &e.id, classes: &e.classes, attrs: &e.attrs, ..ElRef::default() };
+            let mut desc: Option<Vec<(ElRef, bool)>> = None;
+            for &h in &hs {
+                if !css::has_simple(&self.rules, h, &me0) {
+                    continue;
+                }
+                let d = desc.get_or_insert_with(|| {
+                    let mut v = Vec::new();
+                    let mut j = k + 1;
+                    while j < self.elems.len() && v.len() < 800 && self.within(j as u16, k as u16) {
+                        let x = &self.elems[j];
+                        v.push((ElRef { tag: &x.tag, id: &x.id, classes: &x.classes, attrs: &x.attrs, ..ElRef::default() }, x.parent as usize == k));
+                        j += 1;
                     }
-                    j += 1;
+                    v
+                });
+                let me = ElRef { desc: d, ..me0 };
+                if !css::has_ok(&self.rules, h, &me, e.parent == NO_EL) {
+                    continue;
+                }
+                if h.2 + 1 == self.rules[h.0].sel[h.1].len() {
+                    todo[k] = true;
+                } else {
+                    let mut j = k + 1;
+                    while j < n && self.within(j as u16, k as u16) {
+                        let x = &self.elems[j];
+                        let mj = ElRef { tag: &x.tag, id: &x.id, classes: &x.classes, attrs: &x.attrs, ..ElRef::default() };
+                        if !todo[j] && css::chain_tail_may(&self.rules, h, &mj) {
+                            todo[j] = true;
+                        }
+                        j += 1;
+                    }
                 }
             }
         }
-        for k in todo.into_iter().take(3000) {
+        for k in (0..n).filter(|&k| todo[k]).take(3000) {
             self.restyle(k);
         }
     }
@@ -3451,6 +3474,8 @@ pub fn parse_with(src: &str, extra_css: &str) -> Doc {
 }
 
 fn parse_doc(src: &str, extra_css: &str, depth: u8) -> Doc {
+    let t0 = crate::timer::uptime_ms();
+    for p in &css::PROF { p.store(0, core::sync::atomic::Ordering::Relaxed); }
     let mut sheet = String::from(extra_css);
     sheet.push_str(&inline_css(src));
     let mut rules = css::parse_sheet(UA_CSS);
@@ -3458,7 +3483,9 @@ fn parse_doc(src: &str, extra_css: &str, depth: u8) -> Doc {
         r.ua = true;
     }
     rules.extend(css::parse_sheet(&sheet));
+    let t1 = crate::timer::uptime_ms();
     let mut d = parse_inner(src, &rules, true, depth);
+    let t2 = crate::timer::uptime_ms();
     d.media_on = css::media_state(&rules);
     if !d.media_on.is_empty() {
         d.src = String::from(src);
@@ -3466,7 +3493,13 @@ fn parse_doc(src: &str, extra_css: &str, depth: u8) -> Doc {
     }
     d.kf = collect_keyframes(&rules);
     d.rules = rules;
+    let t3 = crate::timer::uptime_ms();
     d.apply_has();
+    if depth == 0 && src.len() > 50_000 {
+        let f = crate::timer::frequency().max(1);
+        let g = |i: usize| css::PROF[i].load(core::sync::atomic::Ordering::Relaxed);
+        crate::println!("[prof] qoidalar {} ({} ms), parse_inner {} ms, has {} ms; kaskad {} marta, {} ms", d.rules.len(), t1 - t0, t2 - t1, crate::timer::uptime_ms() - t3, g(1), g(0) * 1000 / f);
+    }
     d
 }
 

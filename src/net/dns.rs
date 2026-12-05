@@ -16,6 +16,28 @@ pub fn resolve(host: &str) -> Option<Ip> {
     if server == [0, 0, 0, 0] {
         return None;
     }
+    // Kesh: bir sahifa öz serveriga ketma-ket köp sörov yuboradi (CSS, JS, rasmlar)
+    let now = crate::timer::uptime_ms();
+    if let Some((_, ip, _)) = CACHE.lock().iter().find(|(h, _, t)| h.eq_ignore_ascii_case(host) && now.saturating_sub(*t) < CACHE_MS) {
+        return Some(*ip);
+    }
+    let r = resolve_net(host, server);
+    if let Some(ip) = r {
+        let mut c = CACHE.lock();
+        c.retain(|(h, _, _)| !h.eq_ignore_ascii_case(host));
+        if c.len() >= 64 {
+            c.remove(0);
+        }
+        c.push((alloc::string::String::from(host), ip, now));
+    }
+    r
+}
+
+/// DNS kesh: (nom, IP, vaqt). Yozuvlar 5 daqiqa amal qiladi.
+static CACHE: crate::sync::SpinLock<Vec<(alloc::string::String, Ip, u64)>> = crate::sync::SpinLock::new(Vec::new());
+const CACHE_MS: u64 = 5 * 60 * 1000;
+
+fn resolve_net(host: &str, server: Ip) -> Option<Ip> {
     let port = 40000 + (crate::timer::uptime_ms() as u16 % 20000);
     udp::bind(port);
     let id = crate::timer::uptime_ms() as u16 | 1;

@@ -9835,6 +9835,7 @@ struct Web {
     editing: bool,
     edit: String,
     loading: Option<u64>,         // kutilayotgan yuklaş vazifasi
+    img_jobs: Vec<u64>,           // fonda yuklanayotgan rasmlar
     images: Vec<(String, crate::image::Image)>, // (src, rasm)
     js: Option<crate::js::Engine>,
     console: bool,                // F12 — JS konsoli
@@ -9905,6 +9906,7 @@ struct WebJob {
     result: Option<WebRes>,
     post: Option<String>,                  // forma tanasi (POST)
     raw: Option<(String, Option<String>)>, // JS fetch: (usul, tana)
+    img: Option<(String, bool)>,           // fondagi rasm: (asl src, CSS fon rasmimi)
 }
 
 struct WebRes {
@@ -9915,6 +9917,7 @@ struct WebRes {
     scripts: Vec<String>,
     raw: Option<Result<(u16, String, String), String>>, // JS fetch natijasi
     videos: Vec<(String, Vec<u8>)>, // <video> manbalari (src, baytlar)
+    pending: Vec<(String, String, bool)>, // sahifadan keyin yuklanadigan rasmlar: (src, töliq manzil, fon)
 }
 
 /// Körilgan sahifalar tarixi: (manzil, sarlavha, vaqt).
@@ -11196,13 +11199,14 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
     let (bytes, ct, final_url) = match web_bytes(url, post) {
         Ok(x) => x,
         Err(e) => {
-            return WebRes { doc: error_doc("Sahifani oçib bölmadi", &e), url: String::from(url), status: String::from("Xato"), images: Vec::new(), scripts: Vec::new(), raw: None, videos: Vec::new() };
+            return WebRes { doc: error_doc("Sahifani oçib bölmadi", &e), url: String::from(url), status: String::from("Xato"), images: Vec::new(), scripts: Vec::new(), raw: None, videos: Vec::new(), pending: Vec::new() };
         }
     };
     let name = final_url.rsplit('/').next().unwrap_or("fayl").split('?').next().unwrap_or("fayl");
     let mut images = Vec::new();
     let mut videos: Vec<(String, Vec<u8>)> = Vec::new();
     let mut scripts = Vec::new();
+    let mut pending: Vec<(String, String, bool)> = Vec::new();
     let doc = if ct.contains("html") {
         let text = crate::html::decode_bytes(&bytes, &ct);
         // Bir xil manbali <iframe src> — ichki hujjat yuklanib srcdoc sifatida qöşiladi
@@ -11292,17 +11296,14 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
                 continue;
             }
             let full = crate::net::http::join(&final_url, &src);
-            if let Ok((d, _, fu)) = web_bytes(&full, None) {
-                if d.len() < 4 * 1024 * 1024 {
-                    let nm = fu.rsplit('/').next().unwrap_or("rasm").split('?').next().unwrap_or("rasm");
-                    if let Some(img) = crate::image::decode_file(nm, &d).or_else(|| crate::image::decode(&d)) {
-                        let img = match crate::image::svg::intrinsic(&d).filter(|_| nm.ends_with(".svg") && doc.bgurls.contains(&src)) {
-                            Some((w, h)) if w.max(h) < img.w.max(img.h) => make_thumb(&img, w.max(h)),
-                            _ => img,
-                        };
-                        images.push((src.clone(), shrink(img, 1200)));
-                    }
-                }
+            let bg = doc.bgurls.contains(&src);
+            // Tarmoqdagi sahifa: rasmlar sahifa körsatilgandan keyin fonda (progressiv)
+            if final_url.starts_with("http") {
+                pending.push((src.clone(), full, bg));
+                continue;
+            }
+            if let Some(img) = fetch_image(&full, bg) {
+                images.push((src.clone(), img));
             }
         }
         // <video> manbalari va posterlari
@@ -11384,19 +11385,50 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
     } else {
         alloc::format!("Fayl · {} bayt", bytes.len())
     };
-    WebRes { doc, url: final_url, status, images, scripts, raw: None, videos }
+    WebRes { doc, url: final_url, status, images, scripts, raw: None, videos, pending }
 }
 
-extern "C" fn web_worker(_: usize) {
+/// Tarmoqdagi rasmni yuklab, dekodlab, kiçraytiradi. `bg` — CSS fon rasmi (SVG tabiiy ölçamda).
+fn fetch_image(full: &str, bg: bool) -> Option<crate::image::Image> {
+    let (d, _, fu) = web_bytes(full, None).ok()?;
+    if d.len() >= 4 * 1024 * 1024 {
+        return None;
+    }
+    let nm = fu.rsplit('/').next().unwrap_or("rasm").split('?').next().unwrap_or("rasm");
+    let t0 = crate::timer::uptime_ms();
+    let img = crate::image::decode_file(nm, &d).or_else(|| crate::image::decode(&d));
+    crate::println!("[rasm] {} {} KB → {:?}, {} ms", nm, d.len() / 1024, img.as_ref().map(|i| (i.w, i.h)), crate::timer::uptime_ms() - t0);
+    let img = img?;
+    let img = match crate::image::svg::intrinsic(&d).filter(|_| nm.ends_with(".svg") && bg) {
+        Some((w, h)) if w.max(h) < img.w.max(img.h) => make_thumb(&img, w.max(h)),
+        _ => img,
+    };
+    Some(shrink(img, 1200))
+}
+
+/// Rasm yuklovçi oqimlar soni (asosiy yuklovçidan alohida, parallel).
+const WEB_IMG_WORKERS: usize = 3;
+static WEB_IMGW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// `kind` — 0: sahifa / fetch vazifalari, 1: fondagi rasmlar.
+extern "C" fn web_worker(kind: usize) {
     loop {
         let job = {
             let mut q = WEB_Q.lock();
-            q.iter_mut().find(|j| !j.taken).map(|j| {
+            q.iter_mut().find(|j| !j.taken && j.img.is_some() == (kind == 1)).map(|j| {
                 j.taken = true;
-                (j.id, j.url.clone(), j.post.clone(), j.raw.clone())
+                (j.id, j.url.clone(), j.post.clone(), j.raw.clone(), j.img.clone())
             })
         };
-        match job {
+        if let Some((id, url, _, _, Some((src, bg)))) = job.as_ref().map(|j| (j.0, j.1.clone(), (), (), j.4.clone())) {
+            let images = fetch_image(&url, bg).map(|i| alloc::vec![(src, i)]).unwrap_or_default();
+            let res = WebRes { doc: Doc::empty(), url, status: String::new(), images, scripts: Vec::new(), raw: None, videos: Vec::new(), pending: Vec::new() };
+            if let Some(j) = WEB_Q.lock().iter_mut().find(|j| j.id == id) {
+                j.result = Some(res);
+            }
+            continue;
+        }
+        match job.map(|j| (j.0, j.1, j.2, j.3)) {
             Some((id, url, post, raw)) => {
                 let res = match raw {
                     Some((m, b)) => WebRes {
@@ -11407,6 +11439,7 @@ extern "C" fn web_worker(_: usize) {
                         scripts: Vec::new(),
                         raw: Some(web_raw(&m, &url, b.as_deref())),
                         videos: Vec::new(),
+                        pending: Vec::new(),
                     },
                     None => web_load(&url, post.as_deref()),
                 };
@@ -11436,6 +11469,7 @@ fn web_new() -> Box<Web> {
         t0: 0,
         focus: None,
         fetches: Vec::new(),
+        img_jobs: Vec::new(),
         select_open: None,
         refresh: None,
         anchor: None,
@@ -11483,6 +11517,22 @@ fn apply_web_ex(w: &mut Web, res: WebRes, quiet: bool) {
     w.scripts = res.scripts.clone();
     w.url = res.url;
     w.images = res.images;
+    w.img_jobs.clear();
+    if !res.pending.is_empty() {
+        if !WEB_IMGW.swap(true, Ordering::Relaxed) {
+            for _ in 0..WEB_IMG_WORKERS {
+                let _ = task::spawn_kernel("brauzer-rasm", web_worker, 1);
+            }
+        }
+        let mut q = WEB_Q.lock();
+        // oldingi sahifaning hali boşlanmagan rasmlari bekor qilinadi
+        q.retain(|j| j.img.is_none() || j.taken);
+        for (src, full, bg) in res.pending {
+            let id = WEB_NEXT.fetch_add(1, Ordering::Relaxed);
+            q.push(WebJob { id, url: full, taken: false, result: None, post: None, raw: None, img: Some((src, bg)) });
+            w.img_jobs.push(id);
+        }
+    }
     w.scroll = 0;
     w.loading = None;
     w.focus = None;
@@ -11509,18 +11559,35 @@ fn apply_web_ex(w: &mut Web, res: WebRes, quiet: bool) {
             h.remove(0);
         }
     }
-    // Oddiy skriptlar avval, modullar (defer kabi) — keyin
-    for s in res.scripts.iter().filter(|s| !s.starts_with("\u{1}module:")) {
-        let _ = eng.run(s, &mut w.doc, now);
-    }
-    for s in res.scripts.iter().filter_map(|s| s.strip_prefix("\u{1}module:")) {
-        let (u, code) = s.split_once('\n').unwrap_or((s, ""));
-        let _ = eng.run_module(code, u, &mut w.doc, now);
-    }
-    // Sahifa tayyor: DOMContentLoaded (hujjat), load (oyna)
-    if !res.scripts.is_empty() {
-        eng.fire(crate::js::TGT_DOC, "DOMContentLoaded", &[], &mut w.doc, now);
-        eng.fire(crate::js::TGT_WIN, "load", &[], &mut w.doc, now);
+    // Oddiy skriptlar avval, modullar (defer kabi) — keyin.
+    // Katta (512 KiB) alohida stekda: haqiqiy saytlarning minifikatsiyalangan JS i çuqur
+    // ichma-ich — GUI oqimining 60 KiB steki yetmaydi.
+    {
+        let ep: *mut crate::js::Engine = &mut eng;
+        let dp: *mut Doc = &mut w.doc;
+        let scripts: *const Vec<String> = &res.scripts;
+        crate::coro::run_big(
+            512 * 1024,
+            Box::new(move || unsafe {
+                let (eng, doc, scripts) = (&mut *ep, &mut *dp, &*scripts);
+                for s in scripts.iter().filter(|s| !s.starts_with("\u{1}module:")) {
+                    let t = crate::timer::uptime_ms();
+                    let r = eng.run(s, doc, now);
+                    if s.len() > 2000 {
+                        crate::println!("[js  ] skript {} KB: {} ms{}", s.len() / 1024, crate::timer::uptime_ms() - t, r.err().map(|e| alloc::format!(" — {}", e)).unwrap_or_default());
+                    }
+                }
+                for s in scripts.iter().filter_map(|s| s.strip_prefix("\u{1}module:")) {
+                    let (u, code) = s.split_once('\n').unwrap_or((s, ""));
+                    let _ = eng.run_module(code, u, doc, now);
+                }
+                // Sahifa tayyor: DOMContentLoaded (hujjat), load (oyna)
+                if !scripts.is_empty() {
+                    eng.fire(crate::js::TGT_DOC, "DOMContentLoaded", &[], doc, now);
+                    eng.fire(crate::js::TGT_WIN, "load", &[], doc, now);
+                }
+            }),
+        );
     }
     for a in eng.alerts.drain(..) {
         if !quiet {
@@ -11537,6 +11604,7 @@ fn apply_web_ex(w: &mut Web, res: WebRes, quiet: bool) {
     w.status = alloc::format!("{}{}", res.status, js_info);
     w.js = Some(eng);
     web_video_init(w);
+    crate::println!("[veb ] sahifa qöllandi ({} rasm kutilmoqda)", w.img_jobs.len());
 }
 
 /// Sahifa ölçami özgargan bölsa: kö'riş maydoni (CSS px) yangilanadi, @media qoidalari holati
@@ -11556,7 +11624,7 @@ fn web_media(win: &mut Window) -> bool {
     }
     let doc = crate::html::parse_with(&web.doc.src, &web.doc.extra_css);
     let (scroll, status, refresh, focus) = (web.scroll, web.status.clone(), web.refresh.clone(), web.focus);
-    let res = WebRes { doc, url: web.url.clone(), status: String::new(), images: core::mem::take(&mut web.images), scripts: core::mem::take(&mut web.scripts), raw: None, videos: Vec::new() };
+    let res = WebRes { doc, url: web.url.clone(), status: String::new(), images: core::mem::take(&mut web.images), scripts: core::mem::take(&mut web.scripts), raw: None, videos: Vec::new(), pending: Vec::new() };
     apply_web_ex(web, res, true);
     web.scroll = scroll;
     web.status = status;
@@ -11744,7 +11812,7 @@ fn web_go_ex(win: &mut Window, url: &str, push: bool, post: Option<String>) {
     {
         let mut q = WEB_Q.lock();
         q.retain(|j| !(j.result.is_some() && j.id < id.saturating_sub(8)));
-        q.push(WebJob { id, url: url.clone(), taken: false, result: None, post, raw: None });
+        q.push(WebJob { id, url: url.clone(), taken: false, result: None, post, raw: None, img: None });
     }
     w.loading = Some(id);
     w.t0 = crate::timer::uptime_ms();
@@ -11788,6 +11856,30 @@ fn web_poll(windows: &mut [Window]) -> bool {
                 }
             }
         }
+        // Fondagi rasmlar: tayyorlari sahifaga qöşiladi
+        if let Some(w) = win.web.as_mut().filter(|w| w.loading.is_none() && !w.img_jobs.is_empty()) {
+            let mut q = WEB_Q.lock();
+            let mut k = 0;
+            while k < w.img_jobs.len() {
+                let id = w.img_jobs[k];
+                match q.iter().position(|j| j.id == id && j.result.is_some()) {
+                    Some(p) => {
+                        let r = q.remove(p).result.unwrap();
+                        w.images.extend(r.images);
+                        w.img_jobs.remove(k);
+                        changed = true;
+                    }
+                    None if !q.iter().any(|j| j.id == id) => {
+                        w.img_jobs.remove(k);
+                    }
+                    None => k += 1,
+                }
+            }
+            drop(q);
+            if w.img_jobs.is_empty() && !w.images.is_empty() && !w.status.contains(" rasm") {
+                w.status = alloc::format!("{} · {} rasm", w.status, w.images.len());
+            }
+        }
         // JS fetch(): yangi sörovlarni navbatga, tayyorlarini promise larga
         if let Some(w) = win.web.as_mut().filter(|w| w.loading.is_none()) {
             if let Some(eng) = w.js.as_mut() {
@@ -11797,7 +11889,7 @@ fn web_poll(windows: &mut [Window]) -> bool {
                     }
                     let id = WEB_NEXT.fetch_add(1, Ordering::Relaxed);
                     let full = crate::net::http::join(&w.url, &url);
-                    WEB_Q.lock().push(WebJob { id, url: full, taken: false, result: None, post: None, raw: Some((method, body)) });
+                    WEB_Q.lock().push(WebJob { id, url: full, taken: false, result: None, post: None, raw: Some((method, body)), img: None });
                     w.fetches.push((id, fid));
                 }
                 let mut k = 0;
@@ -12492,6 +12584,19 @@ fn apply_fx(web: &Web, items: &mut [WItem], deco: &mut [Deco], page_bg: Color) {
 /// Quti modeli: konteyner (fon / çegara / padding / kenglik) — qöşni bloklar bitta qutiga birlaşadi.
 /// Flex / grid / jadval: konteyner bolalari yonma-yon ustunlar bölib joylaşadi (rekursiv).
 fn web_layout(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
+    let t0 = crate::timer::uptime_ms();
+    LAY_MEMO.lock().clear();
+    LAY_T0.store(t0, Ordering::Relaxed);
+    let r = web_layout_in(web, width);
+    LAY_MEMO.lock().clear();
+    let dt = crate::timer::uptime_ms() - t0;
+    if dt > 300 {
+        crate::println!("[veb ] maket: {} element, {} ms", r.0.len(), dt);
+    }
+    r
+}
+
+fn web_layout_in(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
     let u = body();
     let mut items: Vec<WItem> = Vec::new();
     let mut deco: Vec<Deco> = Vec::new();
@@ -13175,6 +13280,36 @@ fn ellipsize(items: &mut Vec<WItem>, a: usize, e: usize, xr: usize) {
     items.drain(j + 1..e);
 }
 
+/// Ölçaş keşi: (birinçi blok, blok soni, oxirgi blok, en, skip) → (kontent öng çeti, bezak bilan öng çet).
+/// Ichma-ich flex / float / jadval ölçovlari har darajada qayta maketlanmasin (aks holda eksponensial).
+static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
+
+static LAY_T0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+const LAY_BUDGET_MS: u64 = 1500;
+
+/// Bloklarni ölçov uçun (0, 0) da sinab maketlaydi: (items_right, bezaklar bilan öng çet).
+fn lay_measure(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc: &[(u32, usize, usize, usize)]) -> (usize, usize) {
+    let (Some(f), Some(l)) = (refs.first(), refs.last()) else { return (0, 0) };
+    // nusxa bloklar (float / position) manzili qayta işlatilişi mumkin — element raqamlari ham kalitda
+    let key = (*f as *const crate::html::Block as usize, refs.len(), *l as *const crate::html::Block as usize, w, skip, ((f.el as u32) << 16) | l.el as u32);
+    if let Some(r) = LAY_MEMO.lock().get(&key) {
+        return *r;
+    }
+    // Vaqt byudjeti: juda murakkab sahifada (ichma-ich jadvallar) ölçovlar taxminiy — maket albatta tugaydi
+    if crate::timer::uptime_ms().saturating_sub(LAY_T0.load(Ordering::Relaxed)) > LAY_BUDGET_MS {
+        return (w, w);
+    }
+    let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, Vec<(u32, usize, usize, usize)>) = (Vec::new(), Vec::new(), anc.to_vec());
+    lay(web, refs, 0, w, 0, skip, &mut ti, &mut td, &mut ta);
+    let ir = items_right(&ti);
+    let dr = td.iter().filter(|d| d.h > 0 || d.fill.is_some()).map(|d| d.x + d.w).fold(ir, usize::max);
+    let mut m = LAY_MEMO.lock();
+    if m.len() < 20_000 {
+        m.insert(key, (ir, dr));
+    }
+    (ir, dr)
+}
+
 /// Bloklar ro'yxatini (x, kenglik) sohaga joylaydi; `skip` — joriy ustun içidagi flex (qayta guruhlamaslik uçun).
 /// `anc` — joylaşgan (position) elementlar langarlari: (raqam, x, y, kenglik); [0] — sahifa.
 #[allow(clippy::too_many_arguments)]
@@ -13301,9 +13436,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 .max(u * 2);
                 if given.is_none() && !(l.is_some() && r.is_some()) {
                     // shrink-to-fit: avval ölçab olamiz
-                    let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, _) = (Vec::new(), Vec::new(), anc.clone());
-                    lay(web, &refs, 0, w, 0, skip, &mut ti, &mut td, &mut ta);
-                    w = items_right(&ti).clamp(u, w);
+                    w = lay_measure(web, &refs, w, skip, anc).0.clamp(u, w);
                 }
                 let x = match (l, r) {
                     (Some(l), _) => (a.1 as isize + l).max(0) as usize,
@@ -13335,9 +13468,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     Some((v, true)) => pcw(full0, v, b.owpx),
                     Some((v, false)) => lpx(v).min(full0),
                     None => {
-                        let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, _) = (Vec::new(), Vec::new(), anc.clone());
-                        lay(web, &refs, 0, full0 / 2, 0, skip, &mut ti, &mut td, &mut ta);
-                        items_right(&ti).clamp(u * 2, full0 / 2)
+                        lay_measure(web, &refs, full0 / 2, skip, anc).0.clamp(u * 2, full0 / 2)
                     }
                 }
                 .max(u * 2);
@@ -13384,7 +13515,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
         while open_box.len() > keep {
             let (_, di, ins, _, _, mb) = open_box.pop().unwrap();
             y += ins;
-            deco[di].h = y - deco[di].y;
+            deco[di].h = (y).saturating_sub(deco[di].y);
             y += mb;
         }
         // Yangi (ichma-ich) qutilar: har biri ota qutining kontent sohasida
@@ -13480,10 +13611,9 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                         Some((v, true)) => pcw(full, v, c.1[0].fwpx).min(full),
                         Some((v, false)) => lpx(v).min(full),
                         None => {
-                            let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, _) = (Vec::new(), Vec::new(), anc.clone());
-                            lay(web, &c.1, 0, full, 0, b.flex, &mut ti, &mut td, &mut ta);
+                            let (ir, dr) = lay_measure(web, &c.1, full, b.flex, anc);
                             // flex: 1 (asos 0) — faqat mazmun eni; boşqalari quti foni bilan
-                            let r = if c.1[0].fgrow > 0.0 { items_right(&ti) } else { td.iter().filter(|d| d.h > 0 || d.fill.is_some()).map(|d| d.x + d.w).fold(items_right(&ti), usize::max) };
+                            let r = if c.1[0].fgrow > 0.0 { ir } else { dr };
                             r.clamp(u * 2, full)
                         }
                     })
@@ -13662,11 +13792,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             while open_box.len() > nk {
                 let (_, di, ins, _, _, mb) = open_box.pop().unwrap();
                 y += ins;
-                deco[di].h = y - deco[di].y;
+                deco[di].h = (y).saturating_sub(deco[di].y);
                 y += mb;
             }
             for o in open_box.iter() {
-                deco[o.1].h = y - deco[o.1].y;
+                deco[o.1].h = (y).saturating_sub(deco[o.1].y);
             }
             continue;
         }
@@ -13689,9 +13819,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                         Some((v, false)) => lpx(v).min(bwid),
                         None => {
                             let refs: Vec<&crate::html::Block> = c.1.iter().collect();
-                            let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, _) = (Vec::new(), Vec::new(), anc.clone());
-                            lay(web, &refs, 0, bwid, 0, skip, &mut ti, &mut td, &mut ta);
-                            items_right(&ti).clamp(u, bwid)
+                            lay_measure(web, &refs, bwid, skip, anc).0.clamp(u, bwid)
                         }
                     }
                     .max(2)
@@ -13765,11 +13893,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             while open_box.len() > nk {
                 let (_, di, ins, _, _, mb) = open_box.pop().unwrap();
                 y += ins;
-                deco[di].h = y - deco[di].y;
+                deco[di].h = (y).saturating_sub(deco[di].y);
                 y += mb;
             }
             for o in open_box.iter() {
-                deco[o.1].h = y - deco[o.1].y;
+                deco[o.1].h = (y).saturating_sub(deco[o.1].y);
             }
             skip_to = Some(j);
             continue;
@@ -13836,11 +13964,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             while open_box.len() > nk {
                 let (_, di, ins, _, _, mb) = open_box.pop().unwrap();
                 y += ins;
-                deco[di].h = y - deco[di].y;
+                deco[di].h = (y).saturating_sub(deco[di].y);
                 y += mb;
             }
             for o in open_box.iter() {
-                deco[o.1].h = y - deco[o.1].y;
+                deco[o.1].h = (y).saturating_sub(deco[o.1].y);
             }
             skip_to = Some(j);
             continue;
@@ -13899,11 +14027,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             while open_box.len() > next_keep {
                 let (_, di, ins, _, _, mb) = open_box.pop().unwrap();
                 *y += ins;
-                deco[di].h = *y - deco[di].y;
+                deco[di].h = (*y).saturating_sub(deco[di].y);
                 *y += mb;
             }
             for o in open_box.iter() {
-                deco[o.1].h = *y - deco[o.1].y;
+                deco[o.1].h = (*y).saturating_sub(deco[o.1].y);
             }
         };
         if b.kind == HK::Hr {

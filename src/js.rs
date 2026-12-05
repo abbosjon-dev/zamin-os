@@ -1346,6 +1346,9 @@ impl Parser {
         Ok(Stmt::Switch(d, cases))
     }
     fn stmt(&mut self) -> PR<Stmt> {
+        if stack_left() < 12 * 1024 {
+            return Err(String::from("kod juda çuqur ichma-ich"));
+        }
         if self.is("{") {
             return Ok(Stmt::Block(self.block()?));
         }
@@ -1608,6 +1611,9 @@ impl Parser {
         }
     }
     fn assign(&mut self) -> PR<Expr> {
+        if stack_left() < 12 * 1024 {
+            return Err(String::from("kod juda çuqur ichma-ich"));
+        }
         if self.is_id("yield") {
             self.i += 1;
             let deleg = self.eat("*");
@@ -1651,7 +1657,17 @@ impl Parser {
         }
         Ok(c)
     }
+    /// Ikkilik operatorlar: ustuvorlik böyiça "tirmaşiş" (precedence climbing) —
+    /// rekursiya çuqurligi operatorlar soniga emas, ustuvorlik pog'onalariga bog'liq
+    /// (har qavs uçun 11 ta freym emas — minifikatsiyalangan JS da stek taşmasin).
     fn bin(&mut self, lvl: usize) -> PR<Expr> {
+        if stack_left() < 12 * 1024 {
+            return Err(String::from("ifoda juda çuqur ichma-ich"));
+        }
+        let l = self.pow()?;
+        self.bin_rest(l, lvl)
+    }
+    fn bin_op(&self) -> Option<(&'static str, usize)> {
         const LV: [&[&str]; 11] = [
             &["??"],
             &["||"],
@@ -1665,20 +1681,26 @@ impl Parser {
             &["+", "-"],
             &["*", "/", "%"],
         ];
-        if lvl >= LV.len() {
-            return self.pow();
+        match self.peek() {
+            Tok::P(p) => LV.iter().position(|l| l.contains(p)).map(|k| (*p, k)),
+            Tok::Id(k) if k == "instanceof" => Some(("instanceof", 7)),
+            Tok::Id(k) if k == "in" => Some(("in", 7)),
+            _ => None,
         }
-        let mut l = self.bin(lvl + 1)?;
-        loop {
-            let op = match self.peek() {
-                Tok::P(p) if LV[lvl].contains(p) => *p,
-                Tok::Id(k) if (k == "instanceof" || k == "in") && LV[lvl].contains(&k.as_str()) => {
-                    if k == "in" { "in" } else { "instanceof" }
-                }
-                _ => break,
-            };
+    }
+    fn bin_rest(&mut self, mut l: Expr, min: usize) -> PR<Expr> {
+        while let Some((op, k)) = self.bin_op().filter(|o| o.1 >= min) {
             self.i += 1;
-            let r = self.bin(lvl + 1)?;
+            let mut r = self.pow()?;
+            while let Some((_, k2)) = self.bin_op() {
+                if k2 <= k {
+                    break;
+                }
+                if stack_left() < 12 * 1024 {
+                    return Err(String::from("ifoda juda çuqur ichma-ich"));
+                }
+                r = self.bin_rest(r, k + 1)?;
+            }
             l = Expr::Bin(op, Box::new(l), Box::new(r));
         }
         Ok(l)
@@ -1780,6 +1802,9 @@ impl Parser {
         Ok(e)
     }
     fn primary(&mut self) -> PR<Expr> {
+        if stack_left() < 12 * 1024 {
+            return Err(String::from("kod juda çuqur ichma-ich"));
+        }
         match self.next() {
             Tok::Num(n) => Ok(Expr::Num(n)),
             Tok::Big(t) => Ok(Expr::Big(Rc::new(crate::bigint::Big::parse(&t).ok_or("BigInt literal")?))),
@@ -8428,19 +8453,20 @@ fn member_err(ov: &Value, k: &str) -> Ctl {
 
 /// Joriy yadro stekida qolgan joy (bayt). Steklar 64 KiB oynalarda, pastki 4 KiB — qörğon.
 #[cfg(target_arch = "aarch64")]
-fn stack_left() -> usize {
+pub fn stack_left() -> usize {
     let sp: usize;
     unsafe { core::arch::asm!("mov {}, sp", out(reg) sp) };
     // generator korutinasi: stek pastki çegarasi aniq ma'lum
     let lo = crate::coro::STACK_LO.load(core::sync::atomic::Ordering::Relaxed);
-    if lo != 0 && sp > lo && sp <= lo + crate::coro::STACK {
+    let hi = crate::coro::STACK_HI.load(core::sync::atomic::Ordering::Relaxed);
+    if lo != 0 && sp > lo && sp <= hi {
         return (sp - lo).saturating_sub(0x1000);
     }
     (sp & 0xffff).saturating_sub(0x1000)
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-fn stack_left() -> usize {
+pub fn stack_left() -> usize {
     usize::MAX
 }
 

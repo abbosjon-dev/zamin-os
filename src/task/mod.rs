@@ -669,6 +669,11 @@ pub fn check_killed() {
     }
 }
 
+/// Rejalaştiruvçi işga tuşganmi (yuklaniş tugadimi).
+pub fn is_started() -> bool {
+    STARTED.load(Ordering::Acquire)
+}
+
 pub fn sleep_ms(ms: u64) {
     block_current_if(State::Sleeping(timer::uptime_ms().saturating_add(ms)), || true);
 }

@@ -54,6 +54,22 @@
     b       save_\kind
 1:  sub     x0, sp, x0
     sub     sp, sp, x0
+    // Korutina steki (64 KiB dan katta, uyumda): içidagi 64 KiB çegaralar — töliş emas.
+    // lo+4K < sp <= hi bölsa — oddiy kiriş. x0 vaqtinça TPIDR_EL1 da.
+    msr     tpidr_el1, x0
+    adrp    x0, zamin_coro_lo
+    ldr     x0, [x0, :lo12:zamin_coro_lo]
+    cbz     x0, 2f
+    add     x0, x0, #0x1000
+    cmp     sp, x0
+    b.ls    2f
+    adrp    x0, zamin_coro_hi
+    ldr     x0, [x0, :lo12:zamin_coro_hi]
+    cmp     sp, x0
+    b.hi    2f
+    mrs     x0, tpidr_el1
+    b       save_\kind
+2:  mrs     x0, tpidr_el1
     b       stack_overflow
 .endm
 

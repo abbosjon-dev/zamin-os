@@ -177,7 +177,10 @@ for c in os.environ.get("CLICKS","").split(";"):
                 qcmd({"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":False,"button":"wheel-down"}}]}})
                 time.sleep(0.1)
             time.sleep(0.8)
-        elif a[0]=="w": time.sleep(float(a[1]))
+        elif a[0]=="w":
+            # kutiş paytida ham serial çiqişni öqiymiz — pty bufer tölib, mehmon UART qotmasin
+            t_end=time.time()+float(a[1])
+            while time.time()<t_end: pump(min(0.25,max(0.01,t_end-time.time())))
         else: click(int(a[0]),int(a[1]))
 time.sleep(float(os.environ.get("KEYS_DELAY","0")))
 for ch in os.environ.get("KEYS","").replace("\\n","\n"):

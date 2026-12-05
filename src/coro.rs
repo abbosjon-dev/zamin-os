@@ -50,7 +50,12 @@ unsafe extern "C" {
 pub const STACK: usize = 192 * 1024;
 
 /// Joriy korutina stekining pastki çegarasi (0 — oddiy yadro steki).
+/// arch/vectors.s ham öqiydi: korutina stekidagi 64 KiB çegaralar yolğon "stek töldi" bermasin.
+#[unsafe(export_name = "zamin_coro_lo")]
 pub static STACK_LO: AtomicUsize = AtomicUsize::new(0);
+/// Joriy korutina stekining yuqori çegarasi.
+#[unsafe(export_name = "zamin_coro_hi")]
+pub static STACK_HI: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Coro {
     ctx: [u64; 13],
@@ -59,6 +64,8 @@ pub struct Coro {
     pub done: bool,
     f: Option<Box<dyn FnOnce()>>,
     prev_lo: usize,
+    prev_hi: usize,
+    size: usize,
 }
 
 extern "C" fn coro_main(c: *mut Coro) {
@@ -67,6 +74,7 @@ extern "C" fn coro_main(c: *mut Coro) {
             f();
         }
         (*c).done = true;
+        STACK_HI.store((*c).prev_hi, Ordering::Relaxed);
         STACK_LO.store((*c).prev_lo, Ordering::Relaxed);
         coro_switch(&mut (*c).ctx, &(*c).back);
     }
@@ -78,13 +86,19 @@ extern "C" fn coro_main(c: *mut Coro) {
 impl Coro {
     /// Yangi korutina (hali boşlanmagan). Xotira yetmasa — None.
     pub fn new(f: Box<dyn FnOnce()>) -> Option<Box<Coro>> {
-        let lay = Layout::from_size_align(STACK, 64 * 1024).ok()?;
+        Self::with_stack(f, STACK)
+    }
+
+    /// Berilgan stek ölçami bilan (64 KiB ga karrali qilib yaxlitlanadi).
+    pub fn with_stack(f: Box<dyn FnOnce()>, size: usize) -> Option<Box<Coro>> {
+        let size = size.div_ceil(64 * 1024).max(1) * 64 * 1024;
+        let lay = Layout::from_size_align(size, 64 * 1024).ok()?;
         let stack = unsafe { alloc::alloc::alloc(lay) };
         if stack.is_null() {
             return None;
         }
-        let mut c = Box::new(Coro { ctx: [0; 13], back: [0; 13], stack, done: false, f: Some(f), prev_lo: 0 });
-        let top = stack as usize + STACK - 16;
+        let mut c = Box::new(Coro { ctx: [0; 13], back: [0; 13], stack, done: false, f: Some(f), prev_lo: 0, prev_hi: 0, size });
+        let top = stack as usize + size - 16;
         let p: *mut Coro = &mut *c;
         c.ctx[0] = coro_main as *const () as usize as u64; // x19
         c.ctx[1] = p as u64; // x20
@@ -99,12 +113,15 @@ impl Coro {
         if self.done {
             return;
         }
+        // Avval yuqori, keyin pastki çegara (uzilişda tekşiruv lo != 0 bölsa hi ga qaraydi)
+        self.prev_hi = STACK_HI.swap(self.stack as usize + self.size, Ordering::Relaxed);
         self.prev_lo = STACK_LO.swap(self.stack as usize, Ordering::Relaxed);
         unsafe { coro_switch(&mut self.back, &self.ctx) };
     }
 
     /// Korutina içidan: çaqiruvçiga qaytiş (keyingi `resume` gaça).
     pub fn suspend(&mut self) {
+        STACK_HI.store(self.prev_hi, Ordering::Relaxed);
         STACK_LO.store(self.prev_lo, Ordering::Relaxed);
         unsafe { coro_switch(&mut self.ctx, &self.back) };
     }
@@ -113,8 +130,35 @@ impl Coro {
 impl Drop for Coro {
     fn drop(&mut self) {
         // Tugallanmagan korutina stekidagi qiymatlar ozod qilinmaydi (faqat sizib qoladi).
-        if let Ok(lay) = Layout::from_size_align(STACK, 64 * 1024) {
+        if let Ok(lay) = Layout::from_size_align(self.size, 64 * 1024) {
             unsafe { alloc::alloc::dealloc(self.stack, lay) };
+        }
+    }
+}
+
+/// `f` ni katta (`size` bayt) alohida stekda oxirigaça bajaradi (çuqur rekursiyali
+/// JS / tahlil uçun). Xotira yetmasa — joriy stekda.
+pub fn run_big(size: usize, f: Box<dyn FnOnce()>) {
+    let cell = alloc::rc::Rc::new(core::cell::RefCell::new(Some(f)));
+    let c2 = cell.clone();
+    let co = Coro::with_stack(
+        Box::new(move || {
+            if let Some(f) = c2.borrow_mut().take() {
+                f();
+            }
+        }),
+        size,
+    );
+    match co {
+        Some(mut co) => {
+            while !co.done {
+                co.resume();
+            }
+        }
+        None => {
+            if let Some(f) = cell.borrow_mut().take() {
+                f();
+            }
         }
     }
 }

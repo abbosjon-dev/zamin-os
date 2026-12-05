@@ -4294,17 +4294,115 @@ pub fn parse_content(v: &str, attrs: &[(String, String)]) -> Option<String> {
 /// Kaskad: `pe` — 0 (elementning özi, psevdo-element qoidalari taşlanadi) yoki PE_BEFORE / PE_AFTER
 /// (faqat şunday qoidalar). Qaytaradi: uslub, özgaruvçilar va oxirgi `content` qiymati.
 #[allow(clippy::too_many_arguments)]
+/// Qoidalar indeksi: zanjirning öng bölagi böyiça (id → class → teg → umumiy).
+/// Har element uçun faqat mos kelişi mumkin bölgan qoidalar tekşiriladi.
+pub struct RuleIndex {
+    key: (usize, usize, usize, usize),
+    by_id: alloc::collections::BTreeMap<String, Vec<u32>>,
+    by_class: alloc::collections::BTreeMap<String, Vec<u32>>,
+    by_tag: alloc::collections::BTreeMap<String, Vec<u32>>,
+    any: Vec<u32>,
+    pe: Vec<u32>, // psevdo-element zanjirlari bor qoidalar (::before, ::marker …)
+}
+
+fn rules_key(rules: &[Rule]) -> (usize, usize, usize, usize) {
+    let f = rules.first().map_or(0, |r| r.decls.as_ptr() as usize ^ r.sel.as_ptr() as usize);
+    let l = rules.last().map_or(0, |r| r.decls.as_ptr() as usize ^ r.sel.as_ptr() as usize);
+    (rules.as_ptr() as usize, rules.len(), f, l)
+}
+
+impl RuleIndex {
+    pub fn build(rules: &[Rule]) -> RuleIndex {
+        let mut ix = RuleIndex { key: rules_key(rules), by_id: Default::default(), by_class: Default::default(), by_tag: Default::default(), any: Vec::new(), pe: Vec::new() };
+        for (ri, r) in rules.iter().enumerate() {
+            let ri = ri as u32;
+            for ch in &r.sel {
+                if ch.last().is_some_and(|c| c.pe != 0) {
+                    if ix.pe.last() != Some(&ri) {
+                        ix.pe.push(ri);
+                    }
+                    continue;
+                }
+                let list = match ch.last() {
+                    Some(c) if c.id.is_some() => ix.by_id.entry(c.id.clone().unwrap_or_default()).or_default(),
+                    Some(c) if !c.classes.is_empty() => ix.by_class.entry(c.classes[0].clone()).or_default(),
+                    Some(c) if c.tag.is_some() => ix.by_tag.entry(c.tag.clone().unwrap_or_default()).or_default(),
+                    Some(_) => &mut ix.any,
+                    None => continue,
+                };
+                if list.last() != Some(&ri) {
+                    list.push(ri);
+                }
+            }
+        }
+        ix
+    }
+    /// Element uçun nomzod qoidalar (ösish tartibida, takrorsiz).
+    fn candidates(&self, el: &ElRef, pe: u8) -> Vec<u32> {
+        if pe != 0 {
+            return self.pe.clone();
+        }
+        let mut v: Vec<u32> = self.any.clone();
+        if let Some(l) = self.by_tag.get(el.tag) {
+            v.extend_from_slice(l);
+        }
+        if !el.id.is_empty() {
+            if let Some(l) = self.by_id.get(el.id) {
+                v.extend_from_slice(l);
+            }
+        }
+        for c in el.classes {
+            if let Some(l) = self.by_class.get(c.as_str()) {
+                v.extend_from_slice(l);
+            }
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+static RIDX: crate::sync::SpinLock<Option<alloc::sync::Arc<RuleIndex>>> = crate::sync::SpinLock::new(None);
+
+/// Şu qoidalar töplami uçun indeks (oxirgisi keşlanadi).
+fn rule_index(rules: &[Rule]) -> alloc::sync::Arc<RuleIndex> {
+    let k = rules_key(rules);
+    if let Some(ix) = RIDX.lock().as_ref() {
+        if ix.key == k {
+            return ix.clone();
+        }
+    }
+    let ix = alloc::sync::Arc::new(RuleIndex::build(rules));
+    *RIDX.lock() = Some(ix.clone());
+    ix
+}
+
+pub static PROF: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+fn prof_add(i: usize, v: u64) {
+    PROF[i].fetch_add(v, core::sync::atomic::Ordering::Relaxed);
+}
 fn cascade(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancestors: &[ElRef], inline: Option<&str>, pe: u8) -> (Sty, Vars, Option<String>) {
+    let t0 = crate::timer::counter();
+    let r = cascade_in(parent, pvars, rules, el, ancestors, inline, pe);
+    prof_add(0, crate::timer::counter() - t0);
+    prof_add(1, 1);
+    r
+}
+fn cascade_in(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancestors: &[ElRef], inline: Option<&str>, pe: u8) -> (Sty, Vars, Option<String>) {
     let mut s = parent.inherit();
     let inl = inline.map(parse_decls).unwrap_or_default();
     let mut decls: Vec<(&str, &str)> = Vec::new();
     // Kaskad: brauzer uslublari, keyin muallif qoidalari specificity böyiça (teng bölsa — manba tartibi)
     let mut hits: Vec<(bool, u16, u32, usize)> = Vec::new();
-    for (ri, r) in rules.iter().enumerate() {
+    let small = rules.len() < 64;
+    let cand: Vec<u32> = if small { Vec::new() } else { rule_index(rules).candidates(el, pe) };
+    let it: alloc::boxed::Box<dyn Iterator<Item = usize>> = if small { alloc::boxed::Box::new(0..rules.len()) } else { alloc::boxed::Box::new(cand.iter().map(|&i| i as usize)) };
+    for ri in it {
+        let Some(r) = rules.get(ri) else { continue };
+        let sel = r.sel.iter().filter(|ch| ch.last().map_or(0, |c| c.pe) == pe);
         if !media_ok_in(&r.media, parent.cw) {
             continue;
         }
-        let sel = r.sel.iter().filter(|ch| ch.last().map_or(0, |c| c.pe) == pe);
         if let Some(sp) = sel.filter(|ch| matches(ch, el, ancestors)).map(|ch| specificity(ch)).max() {
             hits.push((!r.ua, r.layer, sp, ri));
         }
@@ -4838,23 +4936,39 @@ pub fn has_focus(rules: &[Rule]) -> bool {
 }
 
 /// :has() li compound elementga mos kelishi mumkinmi (teg/id/klass böyiça): (özi, avlodlari ham).
-pub fn has_target(rules: &[Rule], tag: &str, id: &str, classes: &[String]) -> (bool, bool) {
-    let me = ElRef { tag, id, classes, hover: true, focus: 3, ..ElRef::default() };
-    let (mut own, mut kids) = (false, false);
-    for r in rules {
-        for ch in &r.sel {
+
+/// :has() li zanjir bölaklari: (qoida, zanjir, bölak indeksi).
+pub fn has_chains(rules: &[Rule]) -> Vec<(usize, usize, usize)> {
+    let mut v = Vec::new();
+    for (ri, r) in rules.iter().enumerate() {
+        for (ci, ch) in r.sel.iter().enumerate() {
             for (i, c) in ch.iter().enumerate() {
-                if c.pseudo.iter().any(|p| matches!(p, Pseudo::Has(_))) && simple_match(c, &me, false) {
-                    if i + 1 == ch.len() {
-                        own = true;
-                    } else {
-                        kids = true;
-                    }
+                if c.pseudo.iter().any(|p| matches!(p, Pseudo::Has(_))) {
+                    v.push((ri, ci, i));
                 }
             }
         }
     }
-    (own, kids)
+    v
+}
+
+/// :has() bölagi elementga oddiy (teg/id/class) jihatdan mos keladimi (avlodlarsiz, tez tekşiruv).
+pub fn has_simple(rules: &[Rule], h: (usize, usize, usize), el: &ElRef) -> bool {
+    let c = &rules[h.0].sel[h.1][h.2];
+    let me = ElRef { hover: true, focus: 3, ..*el };
+    simple_match(c, &me, false)
+}
+
+/// :has() şartining özi (el.desc — avlodlar bilan) bajariladimi.
+pub fn has_ok(rules: &[Rule], h: (usize, usize, usize), el: &ElRef, top: bool) -> bool {
+    let c = &rules[h.0].sel[h.1][h.2];
+    c.pseudo.iter().filter(|p| matches!(p, Pseudo::Has(_))).all(|p| pseudo_ok(p, el, top))
+}
+
+/// Zanjirning öng (oxirgi) bölagi elementga oddiy jihatdan mos kelişi mumkinmi.
+pub fn chain_tail_may(rules: &[Rule], h: (usize, usize, usize), el: &ElRef) -> bool {
+    let me = ElRef { hover: true, focus: 3, ..*el };
+    rules[h.0].sel[h.1].last().is_some_and(|c| simple_match(c, &me, false))
 }
 
 /// Element :hover / :focus / :focus-within holatida fon yoki çegara oladimi (quti oldindan oçilişi uçun).

@@ -65,10 +65,12 @@ pub fn recv_wait(port: u16, timeout_ms: u64) -> Option<(Ip, u16, Vec<u8>)> {
         if crate::timer::uptime_ms() - start >= timeout_ms {
             return None;
         }
-        let have = || PORTS.lock().iter().any(|b| b.port == port && !b.inbox.is_empty());
-        task::wait_event(event(port), have);
-        if crate::timer::uptime_ms() - start >= timeout_ms && !have() {
-            return None;
+        // Qisqa uyqu bilan kutamiz: hodisa (paket) kelmasa ham taym-aut işlasin
+        // (wait_event faqat paket kelganda uyğonadi — javob yöqolsa abadiy qotib qolardi).
+        if task::is_started() {
+            task::sleep_ms(3);
+        } else {
+            core::hint::spin_loop();
         }
     }
 }

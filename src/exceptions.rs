@@ -45,8 +45,27 @@ fn stack_overflow(frame: &TrapFrame) -> ! {
         panic!("yuklaniş steki töldi, ELR={:#x}, FAR={:#x}", frame.elr, far);
     }
     crate::tprintln!(crate::i18n::msg::STACK_OVERFLOW, pid);
+    crate::println!("[risk] ELR={:#x} LR={:#x}", frame.elr, frame.x[30]);
+    // Qayta çaqiruvlar zanjiri (x29 freym körsatkiçlari, şu 64 KiB oyna içida)
+    let mut fp = frame.x[29];
+    let win = fp & !0xffff;
+    for _ in 0..24 {
+        if fp & 7 != 0 || fp & !0xffff != win || fp & 0xffff < 0x1000 || fp & 0xffff > 0xfff0 {
+            break;
+        }
+        let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        crate::println!("[risk]   {:#x}", ret);
+        if next <= fp {
+            break;
+        }
+        fp = next;
+    }
     crate::task::exit_current(-11)
 }
+
+/// Profil: namuna olinadigan oqim (0 — öçiq).
+pub static SAMPLE_PID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static SAMPLE_T: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 const KIND_NAMES: [&str; 4] = ["Sync", "IRQ", "FIQ", "SError"];
 
@@ -56,6 +75,15 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, kind: u64) {
         stack_overflow(frame);
     }
     if kind % 4 == 1 {
+        // Profil namunasi: SAMPLE_PID oqimi uzilganda ELR (soniyada ~4 marta)
+        let sp = SAMPLE_PID.load(core::sync::atomic::Ordering::Relaxed);
+        if sp != 0 && crate::task::current_pid() == sp {
+            let now = crate::timer::uptime_ms();
+            if now.wrapping_sub(SAMPLE_T.load(core::sync::atomic::Ordering::Relaxed)) >= 250 {
+                SAMPLE_T.store(now, core::sync::atomic::Ordering::Relaxed);
+                crate::println!("[prof] pc={:#x} lr={:#x}", frame.elr, frame.x[30]);
+            }
+        }
         crate::irq::handle();
         if kind == 9 {
             crate::task::check_killed(); // uziliş foydalanuvçi rejimida kelgan — xavfsiz nuqta
