@@ -196,7 +196,7 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
     crate::println!("[http] {} {}{} — DNS {:?} {} ms", method, u.host, u.path.get(..u.path.len().min(60)).unwrap_or(""), ip, crate::timer::uptime_ms() - t_dns);
     let host_hdr = if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
     let mut req = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ZaminBrauzer/{}\r\nAccept: text/html, application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ZaminBrauzer/{}\r\nAccept: text/html, application/json, text/plain, */*\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: close\r\n",
         method, u.path, host_hdr, env!("CARGO_PKG_VERSION")
     )
     .into_bytes();
@@ -265,6 +265,12 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
     } else if let Some(n) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse::<usize>().ok()) {
         body.truncate(n);
     }
+    // Content-Encoding: gzip / deflate / br — öz dekoderlarimiz bilan oçiladi
+    if let Some(enc) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-encoding")).map(|(_, v)| v.trim().to_ascii_lowercase()) {
+        if let Some(d) = decode_body(&enc, &body) {
+            body = d;
+        }
+    }
     Ok((status, headers, body))
 }
 
@@ -300,4 +306,66 @@ pub fn send(method: &str, url: &str, body: Option<(&str, &[u8])>) -> Result<Resp
         return Ok(Response { status, headers, body, url: cur });
     }
     Err(String::from("Juda köp yönaltiriş"))
+}
+
+/// Siqilgan javob tanasini oçadi (gzip, deflate — zlib yoki xom, br). Notanish — None.
+pub fn decode_body(enc: &str, b: &[u8]) -> Option<Vec<u8>> {
+    const LIMIT: usize = 48 * 1024 * 1024;
+    match enc {
+        "gzip" | "x-gzip" => {
+            if b.len() < 18 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 {
+                return None;
+            }
+            let flg = b[3];
+            let mut i = 10;
+            if flg & 4 != 0 {
+                let xl = *b.get(i)? as usize | (*b.get(i + 1)? as usize) << 8;
+                i += 2 + xl;
+            }
+            for bit in [8u8, 16] {
+                if flg & bit != 0 {
+                    while *b.get(i)? != 0 {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            if flg & 2 != 0 {
+                i += 2;
+            }
+            crate::image::inflate::inflate(b.get(i..)?, LIMIT)
+        }
+        "deflate" => {
+            // RFC: zlib öramali; ayrim serverlar xom DEFLATE yuboradi
+            let zlib = b.len() > 2 && b[0] & 0x0f == 8 && (u16::from(b[0]) << 8 | u16::from(b[1])) % 31 == 0;
+            if zlib {
+                crate::image::inflate::inflate(&b[2..], LIMIT).or_else(|| crate::image::inflate::inflate(b, LIMIT))
+            } else {
+                crate::image::inflate::inflate(b, LIMIT)
+            }
+        }
+        "br" => crate::gfx::brotli::decompress(b, LIMIT),
+        "identity" | "" => Some(b.to_vec()),
+        _ => None,
+    }
+}
+
+/// O'z-özini tekşiruv: Content-Encoding (gzip, deflate zlib / xom, notanish).
+pub fn self_test_encoding() -> Result<usize, &'static str> {
+    const GZ: [u8; 38] = [31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 11, 78, 204, 201, 207, 213, 81, 136, 74, 204, 205, 204, 83, 84, 8, 30, 229, 65, 121, 0, 195, 65, 175, 196, 24, 1, 0, 0];
+    const ZL: [u8; 26] = [120, 156, 11, 78, 204, 201, 207, 213, 81, 136, 74, 204, 205, 204, 83, 84, 8, 30, 229, 65, 121, 0, 238, 163, 90, 161];
+    let want: Vec<u8> = b"Salom, Zamin! ".repeat(20);
+    if decode_body("gzip", &GZ).as_deref() != Some(&want[..]) {
+        return Err("gzip");
+    }
+    if decode_body("deflate", &ZL).as_deref() != Some(&want[..]) {
+        return Err("deflate (zlib)");
+    }
+    if decode_body("deflate", &ZL[2..ZL.len() - 4]).as_deref() != Some(&want[..]) {
+        return Err("deflate (xom)");
+    }
+    if decode_body("gzip", b"notogri").is_some() || decode_body("zstd", &GZ).is_some() {
+        return Err("notöğri / notanish kodlaş rad etilmadi");
+    }
+    Ok(4)
 }

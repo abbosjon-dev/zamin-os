@@ -11352,7 +11352,10 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
             }
             None => error_doc("Rasmni oçib bölmadi", name),
         }
-    } else if ct.starts_with("text/") || ct.contains("json") || ct.contains("javascript") || ct.contains("xml") {
+    } else if ct.contains("json") || ((ct.starts_with("text/plain") || ct.is_empty()) && name.ends_with(".json")) {
+        // JSON: rangli, çekinişli körinis (yaroqsiz bölsa — xato joyi)
+        crate::html::parse(&crate::json::view_html(&String::from_utf8_lossy(&bytes), name))
+    } else if ct.starts_with("text/") || ct.contains("javascript") || ct.contains("xml") {
         crate::html::plain(&String::from_utf8_lossy(&bytes))
     } else {
         // Boşqa fayl — Yuklamalar papkasiga

@@ -30,6 +30,7 @@ mod canvas;
 mod clip;
 mod css;
 mod html;
+mod json;
 mod i18n;
 mod image;
 mod ipc;
@@ -886,6 +887,14 @@ fn self_tests() {
     match accounts::self_test() {
         Ok(n) => println!("  [ok] hisob sozlamalari: parolni özgartiriş tekşiruvi, set_password (yangi — ötadi, eski — yöq), login validatsiyasi ({} sinov)", n),
         Err(e) => panic!("hisob sozlamalari tekşiruvi yiqildi: {}", e),
+    }
+    match json::self_test() {
+        Ok(n) => println!("  [ok] JSON: tahlilçi (escape, surrogat, sonlar, xato qator/ustun), yaroqsizlar rad etiladi, rangli körinis, çuqurlik himoyasi ({} sinov)", n),
+        Err(e) => panic!("JSON tekşiruvi yiqildi: {}", e),
+    }
+    match net::http::self_test_encoding() {
+        Ok(n) => println!("  [ok] HTTP Content-Encoding: gzip, deflate (zlib va xom), notanish kodlaş rad etiladi ({} sinov)", n),
+        Err(e) => panic!("HTTP Content-Encoding tekşiruvi yiqildi: {}", e),
     }
     match net::webstore::self_test() {
         Ok(n) => println!("  [ok] localStorage/cookie diskka saqlaş (~/.zamin): kodlaş ({} yozuv)", n),
