@@ -228,6 +228,9 @@ fn request(u: &Url, method: &str, body: Option<(&str, &[u8])>) -> Result<(u16, V
                 break;
             }
         }
+        if raw.is_empty() {
+            crate::println!("[http] böş javob: {}", tls::debug_state(id));
+        }
         tls::close(id);
         crate::println!("[http] javob {} KB, {} ms", raw.len() / 1024, crate::timer::uptime_ms() - start);
     } else {
@@ -287,10 +290,15 @@ pub fn send(method: &str, url: &str, body: Option<(&str, &[u8])>) -> Result<Resp
     for _ in 0..6 {
         let u = parse_url(&cur).ok_or_else(|| format!("Notöğri manzil: {}", cur))?;
         // Javob kelmasa (yöqolgan paket, band server) — bir marta qayta sinaymiz
-        let (status, headers, rbody) = match request(&u, &method, body) {
-            Ok(r) => r,
-            Err(e) if e.contains("javobi") => request(&u, &method, body)?,
-            Err(e) => return Err(e),
+        // (javob kelmasa yoki TLS uzilsa) — jami 3 marta urinamiz
+        let mut tries = 0;
+        let (status, headers, rbody) = loop {
+            tries += 1;
+            match request(&u, &method, body) {
+                Ok(r) => break r,
+                Err(e) if tries < 3 && (e.contains("javobi") || e.contains("TLS")) => continue,
+                Err(e) => return Err(e),
+            }
         };
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()) {

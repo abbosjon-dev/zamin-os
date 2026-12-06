@@ -1,6 +1,7 @@
-//! JPEG (baseline, Huffman) dekoderi — noldan.
-//! DQT/DHT/SOF0/SOS, DC/AC Huffman, dekvantlaş, teskari zigzag, IDCT (8x8),
-//! YCbCr→RGB, xroma upsampling (replikatsiya). Progressive qöllanmaydi.
+//! JPEG dekoderi — noldan: baseline (SOF0/1) va progressiv (SOF2).
+//! DQT/DHT/SOF/SOS/DRI, DC/AC Huffman, spektral tanlaş va ketma-ket yaqinlaşiş
+//! (progressiv skanlar, EOB run), dekvantlaş, teskari zigzag, IDCT (8x8),
+//! YCbCr→RGB, xroma upsampling (replikatsiya).
 
 use super::{rgb, Image};
 use alloc::vec::Vec;
@@ -52,6 +53,12 @@ impl<'a> BitReader<'a> {
     /// Bitta bit (MSB-first), bayt-stuffing (0xFF00) bilan.
     fn bit(&mut self) -> Option<u32> {
         if self.bits == 0 {
+            if self.marker != 0 {
+                self.cur = 0;
+                self.bits = 8;
+                self.bits -= 1;
+                return Some(0);
+            }
             if self.pos >= self.d.len() {
                 return None;
             }
@@ -62,7 +69,10 @@ impl<'a> BitReader<'a> {
                 if n == 0 {
                     self.pos += 1; // stuffed
                 } else {
-                    self.marker = n; // marker (RST yoki EOI)
+                    // marker (RST yoki keyingi segment): undan keyin nollar beramiz,
+                    // pozitsiya markerda qoladi
+                    self.marker = n;
+                    self.pos -= 1;
                     b = 0;
                 }
             }
@@ -73,6 +83,9 @@ impl<'a> BitReader<'a> {
         Some((self.cur >> self.bits) & 1)
     }
     fn receive(&mut self, n: u32) -> Option<i32> {
+        if n > 16 {
+            return None; // buzilgan fayl
+        }
         let mut v = 0i32;
         for _ in 0..n {
             v = (v << 1) | self.bit()? as i32;
@@ -90,7 +103,7 @@ impl<'a> BitReader<'a> {
 }
 
 fn extend(v: i32, n: u32) -> i32 {
-    if n == 0 {
+    if n == 0 || n > 16 {
         0
     } else if v < (1 << (n - 1)) {
         v - (1 << n) + 1
@@ -111,6 +124,11 @@ struct Comp {
     plane: Vec<u8>,
     pw: usize,
     ph: usize,
+    /// Koeffitsientlar (tabiiy tartibda, dekvantlanmagan): bw*bh blok × 64
+    coef: Vec<i16>,
+    /// Bloklar soni (MCU töldirişi bilan)
+    bw: usize,
+    bh: usize,
 }
 
 fn idct8x8(blk: &mut [f32; 64]) {
@@ -182,6 +200,9 @@ pub fn decode(d: &[u8]) -> Option<Image> {
     let (mut width, mut height) = (0usize, 0usize);
     let mut comps: Vec<Comp> = Vec::new();
     let mut restart_interval = 0usize;
+    let mut progressive = false;
+    let (mut max_h, mut max_v) = (1usize, 1usize);
+    let mut scans = 0usize;
 
     while pos + 4 <= d.len() {
         if d[pos] != 0xff {
@@ -193,7 +214,10 @@ pub fn decode(d: &[u8]) -> Option<Image> {
         if marker == 0xd9 {
             break; // EOI
         }
-        if (0xd0..=0xd7).contains(&marker) || marker == 0x01 {
+        if (0xd0..=0xd7).contains(&marker) || marker == 0x01 || marker == 0xff {
+            if marker == 0xff {
+                pos -= 1; // töldiruvçi 0xFF
+            }
             continue;
         }
         let seg_len = ((d[pos] as usize) << 8 | d[pos + 1] as usize).max(2);
@@ -222,26 +246,40 @@ pub fn decode(d: &[u8]) -> Option<Image> {
                     }
                 }
             }
-            0xc0 | 0xc1 => {
-                // SOF0/1 (baseline)
+            0xc0 | 0xc1 | 0xc2 => {
+                // SOF0/1 (baseline/kengaytirilgan), SOF2 (progressiv)
+                if seg.len() < 6 || !comps.is_empty() {
+                    return None;
+                }
+                progressive = marker == 0xc2;
                 height = (seg[1] as usize) << 8 | seg[2] as usize;
                 width = (seg[3] as usize) << 8 | seg[4] as usize;
                 let nc = seg[5] as usize;
-                if nc > 4 || width == 0 || height == 0 || width > 8192 || height > 8192 {
+                if nc == 0 || nc > 4 || nc == 2 || width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 24_000_000 {
+                    return None;
+                }
+                if seg.len() < 6 + nc * 3 {
                     return None;
                 }
                 for i in 0..nc {
                     let o = 6 + i * 3;
-                    comps.push(Comp {
-                        id: seg[o],
-                        h: (seg[o + 1] >> 4) as usize,
-                        v: (seg[o + 1] & 15) as usize,
-                        tq: seg[o + 2] as usize,
-                        ..Default::default()
-                    });
+                    let (h, v) = ((seg[o + 1] >> 4) as usize, (seg[o + 1] & 15) as usize);
+                    if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
+                        return None;
+                    }
+                    comps.push(Comp { id: seg[o], h, v, tq: (seg[o + 2] & 3) as usize, ..Default::default() });
+                }
+                max_h = comps.iter().map(|c| c.h).max()?;
+                max_v = comps.iter().map(|c| c.v).max()?;
+                let mcus_x = width.div_ceil(8 * max_h);
+                let mcus_y = height.div_ceil(8 * max_v);
+                for c in comps.iter_mut() {
+                    c.bw = mcus_x * c.h;
+                    c.bh = mcus_y * c.v;
+                    c.coef = alloc::vec![0i16; c.bw * c.bh * 64];
                 }
             }
-            0xc2 => return None, // progressive — qöllanmaydi
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return None, // lossless / arifmetik — qöllanmaydi
             0xc4 => {
                 // DHT
                 let mut p = 0;
@@ -249,7 +287,7 @@ pub fn decode(d: &[u8]) -> Option<Image> {
                     let class = seg[p] >> 4;
                     let id = (seg[p] & 15) as usize;
                     p += 1;
-                    if id >= 4 {
+                    if id >= 4 || p + 16 > seg.len() {
                         return None;
                     }
                     let mut h = Huff::default();
@@ -271,91 +309,299 @@ pub fn decode(d: &[u8]) -> Option<Image> {
                 }
             }
             0xdd => {
-                restart_interval = (seg[0] as usize) << 8 | seg[1] as usize;
+                if seg.len() >= 2 {
+                    restart_interval = (seg[0] as usize) << 8 | seg[1] as usize;
+                }
             }
             0xda => {
                 // SOS
+                if comps.is_empty() || seg.is_empty() {
+                    return None;
+                }
                 let ns = seg[0] as usize;
+                if ns == 0 || ns > 4 || seg.len() < 1 + ns * 2 + 3 {
+                    return None;
+                }
+                let mut sc: Vec<usize> = Vec::new();
                 for i in 0..ns {
                     let cid = seg[1 + i * 2];
                     let t = seg[2 + i * 2];
-                    if let Some(c) = comps.iter_mut().find(|c| c.id == cid) {
-                        c.td = (t >> 4) as usize;
-                        c.ta = (t & 15) as usize;
-                    }
+                    let ci = comps.iter().position(|c| c.id == cid)?;
+                    comps[ci].td = (t >> 4) as usize & 3;
+                    comps[ci].ta = (t & 15) as usize & 3;
+                    sc.push(ci);
                 }
-                let scan_start = pos + 2 + 1 + ns * 2 + 3;
-                return decode_scan(d, scan_start, width, height, &mut comps, &qtab, &hdc, &hac, restart_interval);
+                let o = 1 + ns * 2;
+                let (ss, se, ah, al) = (seg[o] as usize, seg[o + 1] as usize, (seg[o + 2] >> 4) as u32, (seg[o + 2] & 15) as u32);
+                let (ss, se) = if progressive { (ss.min(63), se.min(63)) } else { (0, 63) };
+                if ss > se || (progressive && ss == 0 && se != 0) {
+                    return None;
+                }
+                let scan_start = pos + seg_len;
+                let sp = ScanParams { progressive, ss, se, ah, al, restart_interval, max_h, max_v, width, height };
+                // Buzilgan skan — shu paytgaça yığilganini körsatamiz (progressivda qisman rasm)
+                let ok = decode_scan(d, scan_start, &mut comps, &sc, &hdc, &hac, &sp).is_some();
+                scans += 1;
+                if !ok && !progressive {
+                    return None;
+                }
+                // Keyingi markerni (RST dan boşqa) qidiramiz
+                let mut p = scan_start;
+                while p + 1 < d.len() {
+                    if d[p] == 0xff && d[p + 1] != 0 && !(0xd0..=0xd7).contains(&d[p + 1]) {
+                        break;
+                    }
+                    p += 1;
+                }
+                pos = p;
+                if !ok {
+                    break;
+                }
+                continue;
             }
             _ => {}
         }
         pos += seg_len;
     }
-    None
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decode_scan(
-    d: &[u8], start: usize, width: usize, height: usize, comps: &mut [Comp], qtab: &[[u16; 64]; 4], hdc: &[Huff; 4],
-    hac: &[Huff; 4], restart_interval: usize,
-) -> Option<Image> {
-    let max_h = comps.iter().map(|c| c.h).max()?;
-    let max_v = comps.iter().map(|c| c.v).max()?;
-    if max_h == 0 || max_v == 0 {
+    if scans == 0 || comps.is_empty() {
         return None;
     }
-    let mcu_w = 8 * max_h;
-    let mcu_h = 8 * max_v;
-    let mcus_x = width.div_ceil(mcu_w);
-    let mcus_y = height.div_ceil(mcu_h);
-    // Komponent tekisliklari
-    for c in comps.iter_mut() {
-        c.pw = mcus_x * c.h * 8;
-        c.ph = mcus_y * c.v * 8;
-        c.plane = alloc::vec![0u8; c.pw * c.ph];
-        c.pred = 0;
-    }
+    finish(width, height, &mut comps, &qtab, max_h, max_v)
+}
+
+struct ScanParams {
+    progressive: bool,
+    ss: usize,
+    se: usize,
+    ah: u32,
+    al: u32,
+    restart_interval: usize,
+    max_h: usize,
+    max_v: usize,
+    width: usize,
+    height: usize,
+}
+
+/// Bitta skanni koeffitsientlarga yozadi (baseline yoki progressiv).
+fn decode_scan(d: &[u8], start: usize, comps: &mut [Comp], sc: &[usize], hdc: &[Huff; 4], hac: &[Huff; 4], sp: &ScanParams) -> Option<()> {
     let mut br = BitReader::new(d, start);
-    let mut mcu_count = 0usize;
-    for my in 0..mcus_y {
-        for mx in 0..mcus_x {
-            if restart_interval != 0 && mcu_count != 0 && mcu_count % restart_interval == 0 {
-                br.restart();
-                for c in comps.iter_mut() {
-                    c.pred = 0;
-                }
+    let mut eobrun = 0u32;
+    for &ci in sc {
+        comps[ci].pred = 0;
+    }
+    let mut count = 0usize;
+    let restart = |br: &mut BitReader, comps: &mut [Comp], eobrun: &mut u32, count: &mut usize| {
+        if sp.restart_interval != 0 && *count != 0 && *count % sp.restart_interval == 0 {
+            br.restart();
+            for &ci in sc {
+                comps[ci].pred = 0;
             }
-            for ci in 0..comps.len() {
-                let (h, v, tq, td, ta) = {
-                    let c = &comps[ci];
-                    (c.h, c.v, c.tq, c.td, c.ta)
-                };
-                for by in 0..v {
-                    for bx in 0..h {
-                        let mut block = [0f32; 64];
-                        decode_block(&mut br, &mut comps[ci].pred, &hdc[td], &hac[ta], &qtab[tq], &mut block)?;
-                        idct8x8(&mut block);
-                        // Tekislikka joylaymiz
-                        let px0 = (mx * h + bx) * 8;
-                        let py0 = (my * v + by) * 8;
-                        let c = &mut comps[ci];
-                        for yy in 0..8 {
-                            for xx in 0..8 {
-                                let val = (block[yy * 8 + xx] + 128.0).clamp(0.0, 255.0) as u8;
-                                let px = px0 + xx;
-                                let py = py0 + yy;
-                                if px < c.pw && py < c.ph {
-                                    c.plane[py * c.pw + px] = val;
-                                }
-                            }
+            *eobrun = 0;
+        }
+        *count += 1;
+    };
+    if sc.len() == 1 {
+        // Interleave qilinmagan: komponentning haqiqiy bloklari böyiça
+        let ci = sc[0];
+        let (cw, ch) = {
+            let c = &comps[ci];
+            (sp_w(c, sp) / 8, sp_h(c, sp) / 8)
+        };
+        for by in 0..ch {
+            for bx in 0..cw {
+                restart(&mut br, comps, &mut eobrun, &mut count);
+                block(&mut br, &mut comps[ci], bx, by, hdc, hac, sp, &mut eobrun)?;
+            }
+        }
+    } else {
+        let mcus_x = comps[0].bw / comps[0].h;
+        let mcus_y = comps[0].bh / comps[0].v;
+        for my in 0..mcus_y {
+            for mx in 0..mcus_x {
+                restart(&mut br, comps, &mut eobrun, &mut count);
+                for &ci in sc {
+                    let (h, v) = (comps[ci].h, comps[ci].v);
+                    for yy in 0..v {
+                        for xx in 0..h {
+                            block(&mut br, &mut comps[ci], mx * h + xx, my * v + yy, hdc, hac, sp, &mut eobrun)?;
                         }
                     }
                 }
             }
-            mcu_count += 1;
         }
     }
-    // Rangga aylantiramiz
+    Some(())
+}
+
+/// Interleave qilinmagan skandagi bloklar soni: ceil(ceil(width*h/max_h)/8).
+fn sp_w(c: &Comp, sp: &ScanParams) -> usize {
+    (sp.width * c.h).div_ceil(sp.max_h).div_ceil(8).min(c.bw) * 8
+}
+fn sp_h(c: &Comp, sp: &ScanParams) -> usize {
+    (sp.height * c.v).div_ceil(sp.max_v).div_ceil(8).min(c.bh) * 8
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block(br: &mut BitReader, c: &mut Comp, bx: usize, by: usize, hdc: &[Huff; 4], hac: &[Huff; 4], sp: &ScanParams, eobrun: &mut u32) -> Option<()> {
+    if bx >= c.bw || by >= c.bh {
+        return Some(());
+    }
+    let off = (by * c.bw + bx) * 64;
+    let coef = &mut c.coef[off..off + 64];
+    if !sp.progressive {
+        // Baseline: DC + barça AC
+        let t = hdc[c.td].decode(br)? as u32;
+        let diff = extend(br.receive(t)?, t);
+        c.pred = c.pred.wrapping_add(diff);
+        coef[0] = c.pred as i16;
+        let mut k = 1;
+        while k < 64 {
+            let rs = hac[c.ta].decode(br)?;
+            let r = (rs >> 4) as usize;
+            let s = (rs & 15) as u32;
+            if s == 0 {
+                if r == 15 {
+                    k += 16;
+                    continue;
+                }
+                break;
+            }
+            k += r;
+            if k >= 64 {
+                break;
+            }
+            coef[ZIGZAG[k]] = extend(br.receive(s)?, s) as i16;
+            k += 1;
+        }
+        return Some(());
+    }
+    if sp.ss == 0 {
+        // DC skan
+        if sp.ah == 0 {
+            let t = hdc[c.td].decode(br)? as u32;
+            let diff = extend(br.receive(t)?, t);
+            c.pred = c.pred.wrapping_add(diff);
+            coef[0] = c.pred.wrapping_shl(sp.al) as i16;
+        } else if br.bit()? == 1 {
+            coef[0] |= 1i32.wrapping_shl(sp.al.min(15)) as i16;
+        }
+        return Some(());
+    }
+    let ac = &hac[c.ta];
+    if sp.ah == 0 {
+        // AC birinçi ötiş
+        if *eobrun > 0 {
+            *eobrun -= 1;
+            return Some(());
+        }
+        let mut k = sp.ss;
+        while k <= sp.se {
+            let rs = ac.decode(br)?;
+            let r = (rs >> 4) as u32;
+            let s = (rs & 15) as u32;
+            if s == 0 {
+                if r < 15 {
+                    *eobrun = (1 << r) - 1;
+                    if r > 0 {
+                        *eobrun += br.receive(r)? as u32;
+                    }
+                    break;
+                }
+                k += 16;
+            } else {
+                k += r as usize;
+                if k > 63 {
+                    break;
+                }
+                coef[ZIGZAG[k]] = extend(br.receive(s)?, s).wrapping_shl(sp.al) as i16;
+                k += 1;
+            }
+        }
+        return Some(());
+    }
+    // AC aniqlaştiriş (refinement)
+    let bit = 1i32.wrapping_shl(sp.al.min(14)) as i16;
+    let refine = |br: &mut BitReader, p: &mut i16| -> Option<()> {
+        if br.bit()? == 1 && (*p & bit) == 0 {
+            if *p > 0 {
+                *p = p.wrapping_add(bit);
+            } else {
+                *p = p.wrapping_sub(bit);
+            }
+        }
+        Some(())
+    };
+    let mut k = sp.ss;
+    if *eobrun > 0 {
+        *eobrun -= 1;
+        while k <= sp.se {
+            let z = ZIGZAG[k];
+            if coef[z] != 0 {
+                refine(br, &mut coef[z])?;
+            }
+            k += 1;
+        }
+        return Some(());
+    }
+    while k <= sp.se {
+        let rs = ac.decode(br)?;
+        let mut r = (rs >> 4) as i32;
+        let s = (rs & 15) as u32;
+        let mut val = 0i16;
+        if s == 0 {
+            if r < 15 {
+                *eobrun = (1 << r) - 1;
+                if r > 0 {
+                    *eobrun += br.receive(r as u32)? as u32;
+                }
+                r = 64; // blok oxirigaça faqat aniqlaştiriş
+            }
+        } else {
+            val = if br.bit()? == 1 { bit } else { -bit };
+        }
+        while k <= sp.se {
+            let z = ZIGZAG[k];
+            k += 1;
+            if coef[z] != 0 {
+                refine(br, &mut coef[z])?;
+            } else {
+                if r == 0 {
+                    coef[z] = val;
+                    break;
+                }
+                r -= 1;
+            }
+        }
+    }
+    Some(())
+}
+
+/// Dekvantlaş + IDCT + rang.
+fn finish(width: usize, height: usize, comps: &mut [Comp], qtab: &[[u16; 64]; 4], max_h: usize, max_v: usize) -> Option<Image> {
+    for c in comps.iter_mut() {
+        c.pw = c.bw * 8;
+        c.ph = c.bh * 8;
+        c.plane = alloc::vec![0u8; c.pw * c.ph];
+        let q = &qtab[c.tq];
+        for by in 0..c.bh {
+            for bx in 0..c.bw {
+                let off = (by * c.bw + bx) * 64;
+                let mut blk = [0f32; 64];
+                for k in 0..64 {
+                    let z = ZIGZAG[k];
+                    blk[z] = c.coef[off + z] as f32 * q[k] as f32;
+                }
+                idct8x8(&mut blk);
+                for yy in 0..8 {
+                    let row = (by * 8 + yy) * c.pw + bx * 8;
+                    for xx in 0..8 {
+                        c.plane[row + xx] = (blk[yy * 8 + xx] + 128.0).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        c.coef = Vec::new();
+    }
     let mut img = Image::new(width, height);
     let ncomp = comps.len();
     for y in 0..height {
@@ -363,7 +609,7 @@ fn decode_scan(
             if ncomp == 1 {
                 let g = sample_comp(&comps[0], x, y, max_h, max_v);
                 img.px[y * width + x] = rgb(g, g, g);
-            } else {
+            } else if ncomp == 3 {
                 let yy = sample_comp(&comps[0], x, y, max_h, max_v) as f32;
                 let cb = sample_comp(&comps[1], x, y, max_h, max_v) as f32 - 128.0;
                 let cr = sample_comp(&comps[2], x, y, max_h, max_v) as f32 - 128.0;
@@ -371,6 +617,13 @@ fn decode_scan(
                 let g = (yy - 0.344136 * cb - 0.714136 * cr).clamp(0.0, 255.0) as u8;
                 let b = (yy + 1.772 * cb).clamp(0.0, 255.0) as u8;
                 img.px[y * width + x] = rgb(r, g, b);
+            } else {
+                // CMYK (Adobe, odatda teskari): oddiy aylantiriş
+                let c = sample_comp(&comps[0], x, y, max_h, max_v) as u32;
+                let m = sample_comp(&comps[1], x, y, max_h, max_v) as u32;
+                let yv = sample_comp(&comps[2], x, y, max_h, max_v) as u32;
+                let k = sample_comp(&comps[3], x, y, max_h, max_v) as u32;
+                img.px[y * width + x] = rgb((c * k / 255) as u8, (m * k / 255) as u8, (yv * k / 255) as u8);
             }
         }
     }
@@ -378,35 +631,21 @@ fn decode_scan(
 }
 
 fn sample_comp(c: &Comp, x: usize, y: usize, max_h: usize, max_v: usize) -> u8 {
-    let sx = x * c.h / max_h;
-    let sy = y * c.v / max_v;
-    c.plane.get(sy.min(c.ph.saturating_sub(1)) * c.pw + sx.min(c.pw.saturating_sub(1))).copied().unwrap_or(0)
-}
-
-fn decode_block(br: &mut BitReader, pred: &mut i32, dc: &Huff, ac: &Huff, q: &[u16; 64], out: &mut [f32; 64]) -> Option<()> {
-    let t = dc.decode(br)? as u32;
-    let diff = extend(br.receive(t)?, t);
-    *pred += diff;
-    out[0] = (*pred * q[0] as i32) as f32;
-    let mut k = 1;
-    while k < 64 {
-        let rs = ac.decode(br)?;
-        let r = (rs >> 4) as usize;
-        let s = (rs & 15) as u32;
-        if s == 0 {
-            if r == 15 {
-                k += 16;
-                continue;
-            }
-            break; // EOB
-        }
-        k += r;
-        if k >= 64 {
-            break;
-        }
-        let val = extend(br.receive(s)?, s);
-        out[ZIGZAG[k]] = (val * q[k] as i32) as f32;
-        k += 1;
+    if c.h == max_h && c.v == max_v {
+        return c.plane.get(y.min(c.ph.saturating_sub(1)) * c.pw + x.min(c.pw.saturating_sub(1))).copied().unwrap_or(0);
     }
-    Some(())
+    // Xroma: markazga joylaşgan bilinear upsampling (8.8 qayd nuqta)
+    let fx = (((2 * x + 1) * c.h * 128) / max_h) as i32 - 128;
+    let fy = (((2 * y + 1) * c.v * 128) / max_v) as i32 - 128;
+    let (fx, fy) = (fx.max(0), fy.max(0));
+    let (x0, y0) = ((fx >> 8) as usize, (fy >> 8) as usize);
+    let (ax, ay) = ((fx & 255) as u32, (fy & 255) as u32);
+    let mx = c.pw.saturating_sub(1);
+    let my = c.ph.saturating_sub(1);
+    let (x0, x1) = (x0.min(mx), (x0 + 1).min(mx));
+    let (y0, y1) = (y0.min(my), (y0 + 1).min(my));
+    let g = |xx: usize, yy: usize| c.plane.get(yy * c.pw + xx).copied().unwrap_or(0) as u32;
+    let top = g(x0, y0) * (256 - ax) + g(x1, y0) * ax;
+    let bot = g(x0, y1) * (256 - ax) + g(x1, y1) * ax;
+    ((top * (256 - ay) + bot * ay + 32768) >> 16) as u8
 }

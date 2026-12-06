@@ -242,6 +242,20 @@ pub fn self_test() -> Result<usize, &'static str> {
         Some(img) if near(&img) => n += 1,
         _ => return Err("JPEG"),
     }
+    // Progressiv JPEG (SOF2, 4:2:0, 10 skan: DC/AC birinçi va aniqlaştiriş ötişlari)
+    match decode(testdata::PJPEG) {
+        Some(img) if near(&img) => n += 1,
+        _ => return Err("JPEG progressiv"),
+    }
+    // Progressiv kulrang: yorqinlik kvadrantlar böyiça farqlanadi
+    match decode(testdata::PJPEG_GRAY) {
+        Some(img) if img.w == 16 && img.h == 16 && {
+            let l = |x, y| (img.get(x, y) & 0xff) as i32;
+            // kutilgan luma: qizil≈87, yaşil≈133, kök≈85, sariq≈191
+            (l(4, 4) - 87).abs() < 25 && (l(12, 4) - 133).abs() < 25 && (l(4, 12) - 85).abs() < 25 && (l(12, 12) - 191).abs() < 25
+        } => n += 1,
+        _ => return Err("JPEG progressiv kulrang"),
+    }
     // SVG — vektor; nisbatan joylaşgan rang nuqtalarini tekşiramiz
     let svg = br##"<svg viewBox="0 0 16 16"><rect x="0" y="0" width="8" height="8" fill="#dc1e1e"/><rect x="8" y="0" width="8" height="8" fill="#1ec83c"/><rect x="0" y="8" width="8" height="8" fill="#2850e6"/><rect x="8" y="8" width="8" height="8" fill="#f0c814"/></svg>"##;
     let rp = |img: &Image, fx: f32, fy: f32| img.get((img.w as f32 * fx) as usize, (img.h as f32 * fy) as usize);

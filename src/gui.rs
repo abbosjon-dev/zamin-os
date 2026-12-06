@@ -11274,6 +11274,10 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
                 continue;
             }
             seen.push(src.clone());
+            // canvas:N — sahifa içidagi çiziş yuzasi, tarmoqdan olinmaydi
+            if src.starts_with("canvas:") {
+                continue;
+            }
             // Ichki SVG va data: URI — tarmoqsiz
             if let Some(n) = src.strip_prefix("svg:").and_then(|n| n.parse::<usize>().ok()) {
                 if let Some(img) = doc.svgs.get(n).and_then(|m| crate::image::decode_file("ichki.svg", m.as_bytes())) {
@@ -11324,7 +11328,14 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
                 let (meta, data) = rest.split_once(',').unwrap_or((rest, ""));
                 Some(if meta.ends_with(";base64") { base64_decode(data) } else { crate::js::url_decode(data).into_bytes() })
             } else {
-                web_bytes(&crate::net::http::join(&final_url, &v.src), None).ok().map(|r| r.0)
+                // Faqat ijro eta oladigan formatlar yuklanadi (WebM / AVI); MP4 va boşqalar
+                // uçun megabaytlab yuklab ötirmaymiz — "format qöllanmaydi" darhol körinadi
+                let ext = v.src.split(['?', '#']).next().unwrap_or("").rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                if matches!(ext.as_str(), "webm" | "avi" | "mjpg" | "mjpeg") || !final_url.starts_with("http") {
+                    web_bytes(&crate::net::http::join(&final_url, &v.src), None).ok().map(|r| r.0)
+                } else {
+                    None
+                }
             };
             if let Some(b) = bytes.filter(|b| b.len() < 24 * 1024 * 1024) {
                 videos.push((v.src.clone(), b));

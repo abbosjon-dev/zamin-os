@@ -280,6 +280,14 @@ pub fn connect(ip: super::Ip, port: u16, hostname: &str) -> Option<usize> {
     Some(id)
 }
 
+pub fn debug_state(id: usize) -> alloc::string::String {
+    let cs = CONNS.lock();
+    match cs.get(id).and_then(|c| c.as_ref()) {
+        Some(t) => alloc::format!("tls rx={} inbox={} tcp: {}", t.rx.len(), t.inbox.len(), tcp::debug_state(t.tcp)),
+        None => alloc::string::String::from("yöq"),
+    }
+}
+
 pub fn send(id: usize, data: &[u8]) -> bool {
     let me = crate::task::current_pid();
     let mut cs = CONNS.lock();

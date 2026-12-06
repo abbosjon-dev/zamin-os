@@ -224,6 +224,22 @@ pub fn connect(remote: Ip, remote_port: u16) -> Option<usize> {
 /// Bir vaqtda tasdiqlanmagan (yöldagi) baytlar çegarasi — oddiy oqim nazorati.
 const MAX_INFLIGHT: usize = 48 * 1024;
 
+/// Tashxis: tartibsiz taşlangan segmentlar soni.
+pub static OOO_DROPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Tashxis uçun ulaniş holati.
+pub fn debug_state(id: usize) -> alloc::string::String {
+    let cs = CONNS.lock();
+    match cs.get(id).and_then(|c| c.as_ref()) {
+        Some(c) => alloc::format!(
+            "holat={:?} seq={} una={} ack={} unacked={} inbox={} fin={} ooo={}",
+            c.state as u8, c.seq, c.snd_una, c.ack, c.unacked.len(), c.inbox.len(), c.fin_rcvd,
+            OOO_DROPS.load(core::sync::atomic::Ordering::Relaxed)
+        ),
+        None => alloc::string::String::from("yöq"),
+    }
+}
+
 fn inflight(c: &Conn) -> usize {
     c.unacked.iter().map(|u| u.data.len()).sum()
 }
@@ -553,6 +569,7 @@ fn handle_locked(src: Ip, p: &[u8]) -> bool {
     if c.state == St::Open {
         if (!payload.is_empty() || flags & FIN != 0) && seg_seq != c.ack {
             // takroriy yoki tartibsiz segment: taşlanadi, joriy holat qayta tasdiqlanadi
+            OOO_DROPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             send_segment(c, ACK, &[]);
             return false;
         }
