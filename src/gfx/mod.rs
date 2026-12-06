@@ -136,6 +136,17 @@ fn get(f: &Fb, x: usize, y: usize) -> Color {
     }
 }
 
+/// Rasm pikseli: yuqori bayt — shaffoflik (255 − alfa); 0 — töla qoplaydi.
+#[inline]
+fn put_px(f: &Fb, x: usize, y: usize, c: Color) {
+    let t = c >> 24;
+    if t == 0 {
+        put(f, x, y, c);
+    } else if t < 255 {
+        blend(f, x, y, c & 0xffffff, 255 - t);
+    }
+}
+
 /// Alfa (0..255) bilan aralaştirib qöyadi.
 #[inline]
 fn blend(f: &Fb, x: usize, y: usize, c: Color, a: u32) {
@@ -1327,7 +1338,7 @@ pub fn blit_fit(bx: usize, by: usize, bw: usize, bh: usize, iw: usize, ih: usize
         for tx in 0..tw {
             let sx = tx * iw / tw;
             if let Some(&c) = px.get(sy * iw + sx) {
-                put(f, ox + tx, oy + ty, c);
+                put_px(f, ox + tx, oy + ty, c);
             }
         }
     }
@@ -1348,7 +1359,8 @@ pub fn blit_scaled(bx: usize, by: usize, bw: usize, bh: usize, iw: usize, ih: us
         for tx in 0..bw {
             let sx = tx * iw / bw;
             if let Some(&c) = px.get(row + sx) {
-                put(f, bx + tx, by + ty, c);
+                // yuqori bayt — shaffoflik (255 − alfa): 0 — töla qoplaydi
+                put_px(f, bx + tx, by + ty, c);
             }
         }
     }
@@ -1575,7 +1587,8 @@ pub fn mask_image(bx: isize, by: isize, bw: usize, bh: usize, tw: usize, th: usi
             }
             if let Some(&c) = px.get(row + (rx as usize * iw / tw as usize).min(iw - 1)) {
                 let l = ((c >> 16 & 0xff) * 77 + (c >> 8 & 0xff) * 150 + (c & 0xff) * 29) >> 8;
-                let a = 255 - l.min(255);
+                // yorqinlik niqobi × rasm alfasi (yuqori bayt — shaffoflik)
+                let a = (255 - l.min(255)) * (255 - (c >> 24)) / 255;
                 if a > 8 {
                     blend(f, x as usize, y as usize, color, a);
                 }
@@ -1612,7 +1625,7 @@ pub fn bg_image(bx: isize, by: isize, bw: usize, bh: usize, tw: usize, th: usize
                 continue;
             }
             if let Some(&c) = px.get(row + (rx as usize * iw / tw as usize).min(iw - 1)) {
-                put(f, x as usize, y as usize, c);
+                put_px(f, x as usize, y as usize, c);
             }
         }
     }

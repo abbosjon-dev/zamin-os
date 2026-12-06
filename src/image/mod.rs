@@ -29,6 +29,7 @@ mod testdata;
 mod text;
 mod tga;
 pub mod vector;
+mod webp;
 mod wmf;
 
 pub use sample::SAMPLE_PNG;
@@ -62,7 +63,9 @@ pub fn format_name(data: &[u8]) -> Option<&'static str> {
     if data.len() < 8 {
         return None;
     }
-    if &data[..8] == b"\x89PNG\r\n\x1a\n" {
+    if webp::is_webp(data) {
+        Some("WEBP")
+    } else if &data[..8] == b"\x89PNG\r\n\x1a\n" {
         Some("PNG") // APNG ham şu yerda (birinçi kadr)
     } else if data[0] == 0xff && data[1] == 0xd8 {
         Some("JPEG")
@@ -114,6 +117,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         "EPS" => eps::decode(data),
         "PDF" => pdf::decode(data),
         "WMF" | "EMF" => wmf::decode(data),
+        "WEBP" => webp::decode(data),
         _ => None,
     }
 }
@@ -255,6 +259,20 @@ pub fn self_test() -> Result<usize, &'static str> {
             (l(4, 4) - 87).abs() < 25 && (l(12, 4) - 133).abs() < 25 && (l(4, 12) - 85).abs() < 25 && (l(12, 12) - 191).abs() < 25
         } => n += 1,
         _ => return Err("JPEG progressiv kulrang"),
+    }
+    // WebP: yöqotişsiz (palitra + alfa), yöqotişli, kengaytirilgan (alfa bölegi)
+    let green = |c: u32| c >> 24 == 0 && (c >> 8 & 255) > 170 && (c >> 16 & 255) < 50;
+    match decode(testdata::WEBP_LL) {
+        Some(img) if img.w == 50 && img.h == 30 && green(img.get(10, 17)) && img.get(45, 5) >> 24 == 255 => n += 1,
+        _ => return Err("WebP yöqotişsiz"),
+    }
+    match decode(testdata::WEBP_LOSSY) {
+        Some(img) if img.w == 33 && img.h == 17 && (img.get(30, 2) & 255) > 200 && (img.get(16, 8) & 255) < 120 => n += 1,
+        _ => return Err("WebP yöqotişli"),
+    }
+    match decode(testdata::WEBP_ALPHA) {
+        Some(img) if img.w == 50 && img.h == 30 && green(img.get(10, 17)) && img.get(45, 5) >> 24 == 255 => n += 1,
+        _ => return Err("WebP alfa"),
     }
     // SVG — vektor; nisbatan joylaşgan rang nuqtalarini tekşiramiz
     let svg = br##"<svg viewBox="0 0 16 16"><rect x="0" y="0" width="8" height="8" fill="#dc1e1e"/><rect x="8" y="0" width="8" height="8" fill="#1ec83c"/><rect x="0" y="8" width="8" height="8" fill="#2850e6"/><rect x="8" y="8" width="8" height="8" fill="#f0c814"/></svg>"##;

@@ -58,6 +58,12 @@ pub fn decode(d: &[u8]) -> Option<Image> {
                     }
                 }
             }
+            b"tRNS" if color == 3 => {
+                // palitra alfasi: yuqori baytda shaffoflik (255 − alfa)
+                for (p, &a) in palette.iter_mut().zip(chunk.iter()) {
+                    *p = (*p & 0xffffff) | ((255 - a as u32) << 24);
+                }
+            }
             b"IDAT" => idat.extend_from_slice(chunk),
             b"IEND" => break,
             _ => {}
@@ -154,9 +160,9 @@ fn sample(line: &[u8], x: usize, depth: u8, color: u8, channels: usize, palette:
         }
         4 => {
             let s = scale8(get(0), depth);
-            rgb(s, s, s)
+            rgb(s, s, s) | (255 - get(1)) << 24
         }
-        6 => rgb(get(0) as u8, get(1) as u8, get(2) as u8),
+        6 => rgb(get(0) as u8, get(1) as u8, get(2) as u8) | (255 - get(3)) << 24,
         _ => 0,
     }
 }

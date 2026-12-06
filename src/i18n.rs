@@ -579,7 +579,7 @@ pub mod msg {
         "[test] KASLR: kernel stacks placed in one of {} spots each boot — OK",
     ];
     pub const TEST_IMAGE: Text = [
-        "[test] rasm dekoderlari: {} ta format (raster + vektor: SVG, PDF, EPS, DXF…) — OK",
+        "[test] rasm dekoderlari: {} ta format (raster: WebP, progressiv JPEG…; vektor: SVG, PDF, EPS, DXF…) — OK",
         "[test] декодеры изображений: {} форматов (raster + vektor: SVG, PDF, EPS, DXF…) — OK",
         "[test] image decoders: {} formats (raster + vektor: SVG, PDF, EPS, DXF…) — OK",
     ];

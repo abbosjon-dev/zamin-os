@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 mod avi;
 mod mkv;
 mod mp4;
-mod vp8;
+pub mod vp8;
 mod player;
 pub use player::Player;
 mod sample_avi;
