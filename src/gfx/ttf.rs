@@ -536,20 +536,24 @@ struct Entry {
     italic: bool,
     ttf: Ttf,
     cache: BTreeMap<(u32, u16), GlyphBmp>,
+    /// Manba baytlarining xeşi: bir oilaning unicode-range qismlari (lotin, kirill…) alohida saqlanadi
+    hash: u64,
 }
 
 static FONTS: SpinLock<Vec<Entry>> = SpinLock::new(Vec::new());
-const MAX_FONTS: usize = 24;
+const MAX_FONTS: usize = 40;
 
 /// @font-face shriftini röyxatga oladi (oila, qalinlik, kursiv). Natija: muvaffaqiyatmi.
 pub fn register(fam: u64, bold: bool, italic: bool, bytes: &[u8]) -> bool {
     let Some(ttf) = Ttf::parse(bytes) else { return false };
+    let hash = fnv(bytes);
     let mut f = FONTS.lock();
-    f.retain(|e| !(e.fam == fam && e.bold == bold && e.italic == italic));
+    // Aynan şu fayl qayta yuklansa — almaştiriladi; boşqa qism (unicode-range) — yoniga qöşiladi
+    f.retain(|e| !(e.fam == fam && e.bold == bold && e.italic == italic && e.hash == hash));
     if f.len() >= MAX_FONTS {
         f.remove(0);
     }
-    f.push(Entry { fam, bold, italic, ttf, cache: BTreeMap::new() });
+    f.push(Entry { fam, bold, italic, ttf, cache: BTreeMap::new(), hash });
     true
 }
 
@@ -577,9 +581,20 @@ pub fn count() -> usize {
     FONTS.lock().len()
 }
 
-/// Shriftda belgi yöq (bo'şliqlar bundan mustasno) — tizim shriftiga qaytiladi.
+/// Shriftda belgi yöq (bo'şliqlar bundan mustasno).
 fn missing(e: &Entry, ch: char) -> bool {
-    !ch.is_whitespace() && (ch as u32) > 0x7f && e.ttf.glyph_index(ch as u32) == 0
+    !ch.is_whitespace() && e.ttf.glyph_index(ch as u32) == 0
+}
+
+/// Belgi uçun yozuv: avval tanlangan yuz, keyin şu oilaning boşqa qismlari (unicode-range
+/// böyiça bölingan fayllar: aynan uslub, keyin istalgani). None — tizim shrifti.
+fn pick(f: &[Entry], idx: usize, ch: char) -> Option<usize> {
+    let e = f.get(idx)?;
+    if !missing(e, ch) {
+        return Some(idx);
+    }
+    let same = |o: &Entry| o.fam == e.fam && o.bold == e.bold && o.italic == e.italic;
+    f.iter().position(|o| same(o) && !missing(o, ch)).or_else(|| f.iter().position(|o| o.fam == e.fam && !missing(o, ch)))
 }
 
 fn with_glyph<R>(e: &mut Entry, ch: char, px: usize, f: impl FnOnce(&GlyphBmp) -> R) -> Option<R> {
@@ -602,14 +617,17 @@ fn with_glyph<R>(e: &mut Entry, ch: char, px: usize, f: impl FnOnce(&GlyphBmp) -
 /// Matn eni (px).
 pub fn text_width(id: u16, s: &str, px: usize) -> usize {
     let mut f = FONTS.lock();
-    let Some(e) = f.get_mut((id as usize).wrapping_sub(1)) else { return 0 };
+    let base = (id as usize).wrapping_sub(1);
+    if base >= f.len() {
+        return 0;
+    }
     let mut w = 0u32;
     for ch in s.chars().filter(|&c| c != '\n') {
-        if missing(e, ch) {
+        let Some(i) = pick(&f, base, ch) else {
             w += (super::text_width(ch.encode_utf8(&mut [0; 4]), px) * 64) as u32;
             continue;
-        }
-        w += with_glyph(e, ch, px, |g| g.adv64).unwrap_or(0);
+        };
+        w += with_glyph(&mut f[i], ch, px, |g| g.adv64).unwrap_or(0);
     }
     w.div_ceil(64) as usize
 }
@@ -625,18 +643,23 @@ pub fn ascent(_id: u16, px: usize) -> usize {
 pub(super) fn draw_on(fb: &Fb, id: u16, x: usize, top: usize, s: &str, c: Color, px: usize) -> usize {
     let asc = ascent(id, px) as i32;
     let mut f = FONTS.lock();
-    let Some(e) = f.get_mut((id as usize).wrapping_sub(1)) else { return x };
+    let bi = (id as usize).wrapping_sub(1);
+    if bi >= f.len() {
+        return x;
+    }
     let mut pen = (x as u32) * 64;
     let base = top as i32 + asc;
     for ch in s.chars().filter(|&c| c != '\n') {
         let gx = (pen / 64) as i32;
-        if missing(e, ch) {
+        let pi = pick(&f, bi, ch);
+        if pi.is_none() {
             // shriftda yöq belgi (masalan, Ş, Ğ) — tizim shriftidan
             let fc = super::face(super::Font::Ui);
             let gl = &fc.glyphs[super::glyph_index(ch)];
             pen += (super::draw_glyph(fb, gx.max(0) as usize, top, gl, fc, px, c) * 64) as u32;
             continue;
         }
+        let e = &mut f[pi.unwrap_or(bi)];
         let adv = with_glyph(e, ch, px, |g| {
             for yy in 0..g.h {
                 let sy = base - g.top + yy as i32;

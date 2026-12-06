@@ -320,7 +320,7 @@ fn stroke_path(img: &mut Image, subpaths: &[Vec<Pt>], w: f32, color: u32) {
 
 /// Sahnani berilgan eng katta ölçamga sigdirib Image ga çizadi.
 pub fn render(scene: &Scene, max_dim: usize) -> Image {
-    let max_dim = max_dim.clamp(64, 2000);
+    let max_dim = max_dim.clamp(1, 2000);
     let aspect = scene.w / scene.h;
     let (w, h) = if aspect >= 1.0 {
         (max_dim, ((max_dim as f32 / aspect) as usize).max(1))

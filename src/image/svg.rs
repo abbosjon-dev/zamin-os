@@ -11,7 +11,11 @@ use alloc::vec::Vec;
 pub fn decode(d: &[u8]) -> Option<Image> {
     let text = core::str::from_utf8(d).ok()?;
     let scene = parse(text)?;
-    Some(vector::render(&scene, 1000))
+    // Tabiiy ölçamda (width/height yoki viewBox; yöq bölsa 300×150) — brauzerdagi natural size.
+    // Avval har doim 1000 px edi: 16×16 ikonka 4 MB ga aylanib, ikonkalari köp sahifalar
+    // (GitHub) xotirani tugatardi.
+    let dim = intrinsic(d).map(|(w, h)| w.max(h)).unwrap_or(300).clamp(1, 1200);
+    Some(vector::render(&scene, dim))
 }
 
 /// SVG ning tabiiy ölçami (width/height, bölmasa viewBox) — CSS fon rasmi uçun.

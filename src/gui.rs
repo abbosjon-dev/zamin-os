@@ -9834,6 +9834,7 @@ struct Web {
     status: String,
     editing: bool,
     edit: String,
+    edit_all: bool,               // manzil satri: butun matn belgilangan (birinçi tugma uni almaştiradi)
     loading: Option<u64>,         // kutilayotgan yuklaş vazifasi
     img_jobs: Vec<u64>,           // fonda yuklanayotgan rasmlar
     images: Vec<(String, crate::image::Image)>, // (src, rasm)
@@ -11270,7 +11271,8 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
             }
         }
         // Rasmlar
-        crate::println!("[veb ] skriptlar: {}, {} ms", scripts.len(), crate::timer::uptime_ms() - t0);
+        let (hu, ht) = crate::memory::heap::stats();
+        crate::println!("[veb ] skriptlar: {}, {} ms · uyum {}/{} MB", scripts.len(), crate::timer::uptime_ms() - t0, hu >> 20, ht >> 20);
         let mut seen: Vec<String> = Vec::new();
         // <img> manbalari va CSS background-image: url(...) lar
         let srcs: Vec<String> = doc.blocks.iter().filter(|b| b.kind == HK::Img && !b.src.is_empty()).map(|b| b.src.clone()).chain(doc.bgurls.iter().cloned()).collect();
@@ -11348,7 +11350,7 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
             }
         }
         // @font-face shriftlari: yuklanib, oila nomi bilan röyxatga olinadi
-        for (fam, url, bold, italic) in crate::css::font_faces(&doc.rules).into_iter().take(8) {
+        for (fam, url, bold, italic) in crate::css::font_faces(&doc.rules).into_iter().take(16) {
             let bytes = if let Some(rest) = url.strip_prefix("data:") {
                 let (meta, data) = rest.split_once(',').unwrap_or((rest, ""));
                 Some(if meta.ends_with(";base64") { base64_decode(data) } else { crate::js::url_decode(data).into_bytes() })
@@ -11481,6 +11483,7 @@ fn web_new() -> Box<Web> {
         hist: Vec::new(),
         status: String::new(),
         editing: false,
+        edit_all: false,
         edit: String::new(),
         loading: None,
         images: Vec::new(),
@@ -11624,7 +11627,8 @@ fn apply_web_ex(w: &mut Web, res: WebRes, quiet: bool) {
     w.status = alloc::format!("{}{}", res.status, js_info);
     w.js = Some(eng);
     web_video_init(w);
-    crate::println!("[veb ] sahifa qöllandi ({} rasm kutilmoqda)", w.img_jobs.len());
+    let (hu, ht) = crate::memory::heap::stats();
+    crate::println!("[veb ] sahifa qöllandi ({} rasm kutilmoqda) · uyum {}/{} MB", w.img_jobs.len(), hu >> 20, ht >> 20);
 }
 
 /// Sahifa ölçami özgargan bölsa: kö'riş maydoni (CSS px) yangilanadi, @media qoidalari holati
@@ -14593,8 +14597,12 @@ fn draw_browser(win: &Window) {
     } else {
         fit_text(shown, maxw, small())
     };
+    if web.editing && web.edit_all && !t.is_empty() {
+        // belgilangan matn foni
+        fill_rect(ax + u * 3 / 2 - 1, ay + 4, gfx::text_width(&t, small()) + 2, ah - 8, 0x2f5fa8);
+    }
     let ex = gfx::draw_text(ax + u * 3 / 2, ay + (ah - small()) / 2, &t, 0xdbe3ee, small());
-    if web.editing {
+    if web.editing && !web.edit_all {
         fill_rect(ex + 1, ay + 4, 2, ah - 8, 0x63a8ff);
     }
     // Yuklaş çizigʻi
@@ -15237,8 +15245,12 @@ fn web_click(win: &mut Window, cx: usize, cy: usize) -> bool {
     }
     if in_rect(addr, cx, cy) {
         let w = win.web.as_mut().unwrap();
+        // birinçi bosiş — butun manzil belgilanadi; qayta bosiş — kursor oxirda
+        w.edit_all = !w.editing;
         w.editing = true;
-        w.edit = w.url.clone();
+        if w.edit_all {
+            w.edit = w.url.clone();
+        }
         return true;
     }
     if in_rect((px0, py0, pw, ph), cx, cy) {
@@ -15525,6 +15537,9 @@ fn web_paste(win: &mut Window) -> bool {
         return false;
     }
     if w.editing {
+        if core::mem::take(&mut w.edit_all) {
+            w.edit.clear();
+        }
         for c in one.chars() {
             if w.edit.len() + c.len_utf8() > 300 {
                 break;
@@ -15672,10 +15687,17 @@ fn web_key(win: &mut Window, code: u16, shift: bool) {
                 web_go(win, &u, true);
             }
             14 => {
-                web.edit.pop();
+                if core::mem::take(&mut web.edit_all) {
+                    web.edit.clear();
+                } else {
+                    web.edit.pop();
+                }
             }
             _ => {
                 if let Some(c) = keycode_char(code, shift) {
+                    if core::mem::take(&mut web.edit_all) {
+                        web.edit.clear();
+                    }
                     if web.edit.len() < 300 {
                         web.edit.push(c);
                     }

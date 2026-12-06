@@ -11,7 +11,7 @@ use core::ptr::{self, null_mut};
 const MIN_BLOCK: usize = 16; // = size_of::<Node>()
 const HEAP_PAGES: usize = 8192; // 32 MiB (boşlanğiç)
 const GROW_PAGES: usize = 4096; // kengaytiriş qadami: 16 MiB
-const HEAP_MAX: usize = 256 * 1024 * 1024; // uyumning eng katta hajmi
+const HEAP_MAX: usize = 640 * 1024 * 1024; // uyumning eng katta hajmi (fizik xotira yetganiça)
 
 struct Node {
     size: usize,

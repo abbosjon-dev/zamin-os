@@ -935,6 +935,24 @@ fn self_tests() {
 fn panic(info: &PanicInfo) -> ! {
     uart::force_unlock_console();
     println!("\n{}\n{}", i18n::pick(&msg::PANIC), info);
+    // Çaqiruvlar zanjiri (x29 freymlari): addr2line bilan ramzlaştiriladi
+    {
+        let mut fp: u64;
+        unsafe { core::arch::asm!("mov {}, x29", out(reg) fp) };
+        print!("[bt]");
+        for _ in 0..32 {
+            if fp & 7 != 0 || !(0x4000_0000..0x8000_0000).contains(&fp) {
+                break;
+            }
+            let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+            print!(" {:#x}", ret);
+            if next == 0 {
+                break;
+            }
+            fp = next;
+        }
+        println!();
+    }
     // Xabarni diskka ham yozamiz: keyingi yuklanişda körsatiladi (heap işlatilmaydi)
     struct Buf([u8; 480], usize);
     impl core::fmt::Write for Buf {
