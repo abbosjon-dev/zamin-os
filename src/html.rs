@@ -144,6 +144,8 @@ pub struct Block {
     pub fgmin: f32,              // grid: auto-fill ustun eng kiçik eni (CSS px)
     pub ftab: u32,               // jadval qatori (<tr>) bölsa — jadval seriyasi (0 — jadval emas)
     pub tcol: u8,                // katakning jadvaldagi boşlang'iç ustuni + 1 (0 — nomaʼlum)
+    pub gtr: [f32; 6],           // grid konteyner treklari (css::GridX::tr)
+    pub gpos: (u8, u8, u8),      // grid-area: (qator + 1, ustun + 1, ustunlar soni); 0 — avtomatik
     pub ifilt: Option<css::Filt>, // rasm: öz filter i
     pub bx: css::BoxX,           // quti: vertikal padding, margin-left/right, fon rasmi, çegara uslubi
     pub fspan: u8,               // grid bolasi: grid-column span (255 — butun qator)
@@ -2312,6 +2314,24 @@ impl P {
             }
             None => (0, 0, 0, 0.0, 0, 0, None, 0.0, 1, 0.0),
         };
+        // grid: konteyner treklari va bolaning nomli hududi (grid-template-areas / grid-area)
+        let gplace = match self.flex_k() {
+            Some(k) if self.stack[k].sty.flex == 3 => {
+                let g = &self.stack[k].sty.gx;
+                let pos = self.stack.get(k + 1).map(|ch| ch.sty.gx.area).filter(|a| *a != 0 && g.arc > 0).and_then(|a| {
+                    let n = g.arc as usize;
+                    let i = g.ar.iter().position(|&x| x == a)?;
+                    let (r, c0) = (i / n, i % n);
+                    let mut sp = 1;
+                    while c0 + sp < n && g.ar[r * n + c0 + sp] == a {
+                        sp += 1;
+                    }
+                    Some(((r + 1) as u8, (c0 + 1) as u8, sp as u8))
+                });
+                (g.tr, pos.unwrap_or((0, 0, 0)))
+            }
+            _ => ([0.0; 6], (0, 0, 0)),
+        };
         let fopt = self.flex_k().map(|k| &self.stack[k]).map(|c| c.sty.fwrap as u8 | (c.sty.aitems.min(3) << 1)).unwrap_or(0);
         // flex bolasi: order, align-self; grid konteyner: auto-fill eng kiçik eni
         let fchild = match self.flex_k() {
@@ -2446,7 +2466,7 @@ impl P {
             oser, okind, ow, owpx, oins, pk, aser, rdx, rdy, bdx, bdy, clear: st.clear,
             hser, hmin, hfix, lh: line_factor(&st),
             ws: st.ws, clip, ellip, op, bop, outer, z, fopt, fit: 0,
-            bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.tab_of(), tcol: self.tcol_of(), ifilt: None,
+            bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.tab_of(), tcol: self.tcol_of(), gtr: gplace.0, gpos: gplace.1, ifilt: None,
             bx: cs.bx, fspan: fchild.3, mcol: None, hmax, cser, ccols, cgap, wb: st.wb, tgrad: st.tgrad, fline: None, fchain,
         }
     }
@@ -4673,7 +4693,7 @@ pub fn plain(text: &str) -> Doc {
         oser: 0, okind: 0, ow: None, owpx: 0.0, oins: [None; 4], pk: 0, aser: 0, rdx: 0.0, rdy: 0.0, bdx: 0.0, bdy: 0.0, clear: 0,
         hser: 0, hmin: 0.0, hfix: false, lh: 0.0,
         ws: 0, clip: 0, ellip: false, op: 255, bop: 255, outer: Vec::new(), z: 0, fopt: 0, fit: 0,
-        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: 0, tcol: 0, ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(),
+        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: 0, tcol: 0, gtr: [0.0; 6], gpos: (0, 0, 0), ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(),
     });
     d
 }

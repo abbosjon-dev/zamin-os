@@ -98,6 +98,7 @@ pub struct Sty {
     pub creset: Option<(u64, i32)>, // counter-reset: (nom xeşi, qiymat)
     pub cinc: Option<(u64, i32)>,   // counter-increment: (nom xeşi, qadam)
     pub gspan: u8,           // grid-column: span N (0 — 1; 255 — butun qator)
+    pub gx: GridX,           // grid treklari va nomli hududlar (meros bölib ötmaydi)
     pub wb: bool,            // word-break: break-all / overflow-wrap: anywhere (meros)
     pub lsin: bool,          // list-style-position: inside (meros)
     // text-decoration bezagi (meros): bit0..23 rang, bit24 — rang bor, bit25..27 uslub
@@ -156,6 +157,123 @@ pub const TD_OVER: u32 = 1 << 28;
 /// text-decoration uslubi (0 — solid, 1 — double, 2 — dotted, 3 — dashed, 4 — wavy).
 pub fn td_style(d: u32) -> u8 {
     ((d >> 25) & 7) as u8
+}
+
+/// CSS grid: trek kengliklari va nomli hududlar (grid-template-areas).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct GridX {
+    /// grid-template-columns treklari: 0 — yöq; 0 < v < 10000 — px; 10000 + p — foiz; < 0 — fr ulushi
+    pub tr: [f32; 6],
+    /// grid-template-areas: qatorlar × ustunlar (garc) jadvali, hudud nomi xeşi (0 — ".")
+    pub ar: [u32; 24],
+    pub arc: u8,
+    /// grid-area: hudud nomi xeşi (bola uçun)
+    pub area: u32,
+}
+
+impl GridX {
+    pub const NONE: GridX = GridX { tr: [0.0; 6], ar: [0; 24], arc: 0, area: 0 };
+}
+
+/// Qavslarni hisobga olib bo'şliq böyiça bölish ("12rem minmax(0,1fr)").
+fn top_tokens(v: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, None);
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if c.is_whitespace() && depth == 0 {
+            if let Some(s0) = start.take() {
+                out.push(&v[s0..i]);
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s0) = start {
+        out.push(&v[s0..]);
+    }
+    out
+}
+
+/// Bitta grid treki: px / % / fr; minmax(a, b) — b (fr bölsa) yoki a; auto / content — 1fr.
+fn grid_track(t: &str, size: f32) -> f32 {
+    let t = t.trim();
+    if let Some(inner) = t.strip_prefix("minmax(").and_then(|x| x.strip_suffix(')')) {
+        let (a, b) = inner.split_once(',').unwrap_or((inner, inner));
+        let bt = grid_track(b, size);
+        return if bt < 0.0 { bt } else { let at = grid_track(a, size); if at > 0.0 { at } else { bt } };
+    }
+    if let Some(f) = t.strip_suffix("fr").and_then(parse_f) {
+        return -f.clamp(0.01, 100.0);
+    }
+    if let Some(p) = t.strip_suffix('%').and_then(parse_f) {
+        return 10000.0 + p.clamp(0.0, 100.0);
+    }
+    match length(t, size) {
+        Some(v) if v > 0.0 => v.min(9999.0),
+        Some(_) => 0.001,
+        None => -1.0,
+    }
+}
+
+/// grid-template-columns qiymati → (ustunlar soni, treklar)
+fn grid_cols(low: &str, size: f32) -> (u8, [f32; 6]) {
+    let mut toks: Vec<String> = Vec::new();
+    for t in top_tokens(low) {
+        // repeat(N, a b) — yoyiladi
+        if let Some(inner) = t.strip_prefix("repeat(").and_then(|x| x.strip_suffix(')')) {
+            if let Some((n, rest)) = inner.split_once(',') {
+                if let Ok(n) = n.trim().parse::<usize>() {
+                    for _ in 0..n.min(12) {
+                        for x in top_tokens(rest.trim()) {
+                            toks.push(String::from(x));
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        // [nom] qator nomlari — e'tiborsiz
+        if t.starts_with('[') {
+            continue;
+        }
+        toks.push(String::from(t));
+    }
+    let mut tr = [0.0f32; 6];
+    if toks.len() <= 6 {
+        for (i, t) in toks.iter().enumerate() {
+            tr[i] = grid_track(t, size);
+        }
+    }
+    (toks.len().clamp(1, 12) as u8, tr)
+}
+
+/// grid-template-areas: "'a a' 'b c'" → (jadval, ustunlar soni)
+fn grid_areas(val: &str) -> Option<([u32; 24], u8)> {
+    let mut rows: Vec<Vec<u32>> = Vec::new();
+    let mut rest = val;
+    while let Some(q0) = rest.find(['"', '\'']) {
+        let q = &rest[q0..q0 + 1];
+        let after = &rest[q0 + 1..];
+        let end = after.find(q)?;
+        rows.push(after[..end].split_whitespace().map(|n| if n.chars().all(|c| c == '.') { 0 } else { name_hash(&n.to_ascii_lowercase()) as u32 | 1 }).collect());
+        rest = &after[end + 1..];
+    }
+    let cols = rows.first()?.len();
+    if cols == 0 || cols > 4 || rows.len() > 6 || rows.iter().any(|r| r.len() != cols) {
+        return None;
+    }
+    let mut ar = [0u32; 24];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, v) in row.iter().enumerate() {
+            ar[r * cols + c] = *v;
+        }
+    }
+    Some((ar, cols as u8))
 }
 
 /// Quti qöşimçalari (meros bölib ötmaydi).
@@ -1013,7 +1131,7 @@ impl Sty {
             z: None, bbox: false, lst: LS_DEFAULT, ls: 0.0, tsp: -1.0,
             tsh: None, tf: None, tr: None, an: None, sticky: false, fwrap: false, aitems: 0, ar: 0.0, ofit: 0,
             bside: 15, mono: false, tind: 0.0, filt: None, ord: 0, aself: 0, gmin: 0.0,
-            bx: BoxX::NONE, creset: None, cinc: None, gspan: 0, wb: false, lsin: false, tdeco: 0, tgrad: None, nptr: false, fams: [0; 3],
+            bx: BoxX::NONE, creset: None, cinc: None, gspan: 0, gx: GridX::NONE, wb: false, lsin: false, tdeco: 0, tgrad: None, nptr: false, fams: [0; 3],
         }
     }
     /// Meros: rang, ölçam, qalinlik, tekislaş, yaşiriş — bolaga ötadi; fon — ötmaydi.
@@ -1025,7 +1143,7 @@ impl Sty {
             ovf: 0, ellip: false, opacity: 1.0, wpx: 0.0, ib: false, valign: 0, z: None, bbox: false,
             tf: None, tr: None, an: None, sticky: false, fwrap: false, aitems: 0, ar: 0.0, ofit: 0,
             bside: 15, filt: None, ord: 0, aself: 0, gmin: 0.0,
-            bx: BoxX::NONE, creset: None, cinc: None, gspan: 0,
+            bx: BoxX::NONE, creset: None, cinc: None, gspan: 0, gx: GridX::NONE,
             ..*self
         }
     }
@@ -3242,6 +3360,31 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 s.gap = v.clamp(0.0, 100.0);
             }
         }
+        "grid-template-areas" => {
+            match grid_areas(val) {
+                Some((ar, c)) => {
+                    s.gx.ar = ar;
+                    s.gx.arc = c;
+                    // ustunlar soni hududlardan (trek berilmagan bölsa)
+                    if s.gx.tr == [0.0; 6] || s.gcols == 0 {
+                        s.gcols = c;
+                    }
+                }
+                None => {
+                    s.gx.ar = [0; 24];
+                    s.gx.arc = 0;
+                }
+            }
+        }
+        "grid-template" => {
+            // "satrlar / ustunlar" — faqat ustun qismi
+            if let Some((_, cols)) = low.split_once('/') {
+                let (n, tr) = grid_cols(cols.trim(), s.size);
+                s.gcols = n;
+                s.gx.tr = tr;
+                s.gmin = 0.0;
+            }
+        }
         "grid-template-columns" => {
             // repeat(auto-fill|auto-fit, minmax(200px, 1fr)) — ustunlar soni eni böyiça (maketda)
             if let Some(r) = low.strip_prefix("repeat(").filter(|r| r.starts_with("auto-fill") || r.starts_with("auto-fit")) {
@@ -3252,13 +3395,10 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 return;
             }
             s.gmin = 0.0;
-            // repeat(3, 1fr) yoki "1fr 2fr 1fr" — ustunlar soni
-            let n = if let Some(r) = low.strip_prefix("repeat(") {
-                r.split(',').next().and_then(|x| x.trim().parse::<u8>().ok()).unwrap_or(2)
-            } else {
-                low.split_whitespace().count() as u8
-            };
-            s.gcols = n.clamp(1, 12);
+            // repeat(3, 1fr) yoki "200px 1fr 2fr" — ustunlar soni va trek kengliklari
+            let (n, tr) = grid_cols(&low, s.size);
+            s.gcols = n;
+            s.gx.tr = tr;
         }
         "justify-content" => {
             s.justify = match low.as_str() {
@@ -3414,6 +3554,9 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
         }
         "counter-reset" => s.creset = parse_counter(&low, 0),
         "counter-increment" => s.cinc = parse_counter(&low, 1),
+        "grid-area" if low.trim().chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '-') && !low.contains('/') && !low.contains("span") && low.trim() != "auto" => {
+            s.gx.area = name_hash(low.trim()) as u32 | 1;
+        }
         "grid-column" | "grid-column-end" | "grid-area" => {
             let t = low.trim();
             s.gspan = if let Some(n) = t.split("span").nth(1).and_then(|x| x.trim().split(|c: char| !c.is_ascii_digit()).next()).and_then(|x| x.parse::<u8>().ok()) {
