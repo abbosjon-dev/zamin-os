@@ -227,22 +227,22 @@ fn render(v: &J, ind: usize, out: &mut String, budget: &mut usize) {
     *budget -= 1;
     let pad = |n: usize, o: &mut String| (0..n).for_each(|_| o.push_str("  "));
     match v {
-        J::Null => out.push_str("<span class=jn>null</span>"),
-        J::Bool(b) => out.push_str(if *b { "<span class=jn>true</span>" } else { "<span class=jn>false</span>" }),
+        J::Null => out.push_str("<span class=\"jn\">null</span>"),
+        J::Bool(b) => out.push_str(if *b { "<span class=\"jn\">true</span>" } else { "<span class=\"jn\">false</span>" }),
         J::Num(n) => {
-            out.push_str("<span class=jd>");
+            out.push_str("<span class=\"jd\">");
             out.push_str(n);
             out.push_str("</span>");
         }
         J::Str(s) => {
             if is_url(s) {
-                out.push_str("<span class=js>\"<a href=\"");
+                out.push_str("<span class=\"js\">\"<a href=\"");
                 out.push_str(&crate::html::esc_attr(s));
                 out.push_str("\">");
                 esc(s, out);
                 out.push_str("</a>\"</span>");
             } else {
-                out.push_str("<span class=js>\"");
+                out.push_str("<span class=\"js\">\"");
                 esc(s, out);
                 out.push_str("\"</span>");
             }
@@ -266,7 +266,7 @@ fn render(v: &J, ind: usize, out: &mut String, budget: &mut usize) {
             out.push_str("{\n");
             for (k, (key, x)) in o.iter().enumerate() {
                 pad(ind + 1, out);
-                out.push_str("<span class=jk>\"");
+                out.push_str("<span class=\"jk\">\"");
                 esc(key, out);
                 out.push_str("\"</span>: ");
                 render(x, ind + 1, out, budget);
@@ -293,7 +293,7 @@ fn count(v: &J) -> usize {
 pub fn view_html(text: &str, name: &str) -> String {
     let mut h = String::from(
         "<style>body{background:#fbfbfd;color:#24292f}pre{font-family:monospace;font-size:14px;line-height:1.45;white-space:pre-wrap}\
-         .jk{color:#8250df}.js{color:#0a3069}.jd{color:#0550ae}.jn{color:#cf222e;font-weight:bold}\
+         .jk{color:#8250df}.js{color:#0a7d32}.jd{color:#0550ae}.jn{color:#cf222e;font-weight:bold}\
          .top{font-family:sans-serif;font-size:13px;color:#57606a;border-bottom:1px solid #d0d7de;padding-bottom:6px}\
          .err{background:#ffebe9;border:1px solid #ff818266;color:#82071e;padding:8px;border-radius:6px}</style>",
     );
@@ -351,7 +351,7 @@ pub fn self_test() -> Result<usize, &'static str> {
         return Err("xato joyi");
     }
     let h = view_html(ok, "a.json");
-    if !h.contains("class=jk") || !h.contains("<a href=\"https://zamin.app\">") || !h.contains("obyekt, 3 kalit") {
+    if !h.contains("class=\"jk\"") || !h.contains("<a href=\"https://zamin.app\">") || !h.contains("obyekt, 3 kalit") {
         return Err("körinis");
     }
     if !view_html("{oops", "b.json").contains("Yaroqsiz JSON") {

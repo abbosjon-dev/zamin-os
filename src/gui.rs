@@ -11214,11 +11214,16 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         crate::println!("[veb ] HTML {} KB, {} ms", text.len() / 1024, crate::timer::uptime_ms() - t0);
         // Tashqi CSS
         let mut css = String::new();
-        for href in crate::html::stylesheet_links(&text).into_iter().take(4) {
+        for (href, media) in crate::html::stylesheet_links(&text).into_iter().filter(|(_, m)| !m.eq_ignore_ascii_case("print")).take(6) {
             if let Ok((d, _, _)) = web_bytes(&crate::net::http::join(&final_url, &href), None) {
                 if d.len() < 512 * 1024 {
+                    // media="(max-width: …)" kabi — @media bilan öralib, şart bajarilganda qöllanadi
+                    let wrap = !media.is_empty() && !media.eq_ignore_ascii_case("all") && !media.eq_ignore_ascii_case("screen");
+                    if wrap {
+                        css.push_str(&alloc::format!("@media {} {{\n", media));
+                    }
                     css.push_str(&String::from_utf8_lossy(&d));
-                    css.push('\n');
+                    css.push_str(if wrap { "\n}\n" } else { "\n" });
                 }
             }
         }
@@ -11331,7 +11336,8 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
                 // Faqat ijro eta oladigan formatlar yuklanadi (WebM / AVI); MP4 va boşqalar
                 // uçun megabaytlab yuklab ötirmaymiz — "format qöllanmaydi" darhol körinadi
                 let ext = v.src.split(['?', '#']).next().unwrap_or("").rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-                if matches!(ext.as_str(), "webm" | "avi" | "mjpg" | "mjpeg") || !final_url.starts_with("http") {
+                // Tarmoq sahifasida: autoplay bölmasa — ▶ bosilganda yuklanadi (preload="none" kabi)
+                if !final_url.starts_with("http") || (v.autoplay && matches!(ext.as_str(), "webm" | "avi" | "mjpg" | "mjpeg")) {
                     web_bytes(&crate::net::http::join(&final_url, &v.src), None).ok().map(|r| r.0)
                 } else {
                     None
@@ -12165,11 +12171,19 @@ fn web_video_init(w: &mut Web) {
     let n = w.doc.videos.len();
     w.players.resize_with(n, || None);
     for k in 0..n {
-        if w.players[k].is_some() || w.doc.videos[k].state == 2 {
+        if w.players[k].is_some() || w.doc.videos[k].state == 2 || w.doc.videos[k].state == 3 {
             continue;
         }
         let src = w.doc.videos[k].src.clone();
         let bytes = w.vbytes.iter().find(|(s, _)| *s == src).map(|(_, b)| b.clone());
+        if bytes.is_none() && !src.is_empty() && !src.starts_with("data:") && w.url.starts_with("http") {
+            // Hali yuklanmagan tarmoq videosi: poster + ▶, bosilganda yuklanadi
+            if w.doc.videos[k].state != 3 {
+                w.doc.videos[k].state = 3;
+                web_video_paint(w, k);
+            }
+            continue;
+        }
         let player = bytes.and_then(crate::video::Player::open);
         let v = &mut w.doc.videos[k];
         match player {
@@ -12352,7 +12366,7 @@ fn web_video_paint(w: &mut Web, k: usize) {
         cv.fill_text("Yuklanmoqda…", cw as f32 / 2.0, ch as f32 / 2.0, 13, 1, 2, 0xdddddd, 255);
     }
     // katta ▶ belgisi (to'xtatilgan va boşlanmagan)
-    if !v.playing && v.state == 1 && (v.cur_ms == 0 || v.ended) {
+    if (!v.playing && v.state == 1 && (v.cur_ms == 0 || v.ended)) || v.state == 3 {
         let (cx, cy) = (cw as i32 / 2, ch as i32 / 2);
         let r = (ch.min(cw) as i32 / 6).clamp(10, 40);
         for y in -r..=r {
@@ -12367,7 +12381,7 @@ fn web_video_paint(w: &mut Web, k: usize) {
             }
         }
     }
-    if !v.controls {
+    if !v.controls || v.state == 3 {
         return;
     }
     // boşqaruv paneli: ▶/❚❚, jarayon çizig'i, vaqt
@@ -12417,6 +12431,25 @@ fn web_video_paint(w: &mut Web, k: usize) {
 
 /// Video ustiga bosiş: panel jarayon çizig'ida — qidiriş, boşqa joyda — ijro / pauza.
 fn web_video_click(w: &mut Web, k: usize, fx: f32, fy: f32) {
+    if w.doc.videos.get(k).is_some_and(|v| v.state == 3) {
+        // Kerak bölganda yuklaş: manba olinadi, ijroçi oçiladi va ijro boşlanadi
+        let src = w.doc.videos[k].src.clone();
+        let full = crate::net::http::join(&w.url, &src);
+        w.status = String::from("Video yuklanmoqda…");
+        let bytes = web_bytes(&full, None).ok().map(|r| r.0).filter(|b| b.len() < 24 * 1024 * 1024);
+        let v = &mut w.doc.videos[k];
+        v.state = 0;
+        v.autoplay = true;
+        match bytes {
+            Some(b) => w.vbytes.push((src, b)),
+            None => v.state = 2,
+        }
+        web_video_init(w);
+        if let Some(v) = w.doc.videos.get_mut(k) {
+            v.dirty = true;
+        }
+        return;
+    }
     let Some(v) = w.doc.videos.get_mut(k) else { return };
     if v.state != 1 {
         return;
@@ -14172,20 +14205,45 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             }
         }
         if b.kind == HK::Pre {
-            let all: String = b.spans.iter().map(|s| s.text.as_str()).collect();
+            // Satrlar span böyiça: har bölakning öz rangi, qalinligi va havolasi saqlanadi
+            // (kod ranglaş / JSON körinişi: <pre><span class=…>)
+            let mut lines: Vec<Vec<(&str, &crate::html::Span)>> = alloc::vec![Vec::new()];
+            for sp in &b.spans {
+                let mut first = true;
+                for part in sp.text.split('\n') {
+                    if !first {
+                        lines.push(Vec::new());
+                    }
+                    first = false;
+                    let part = part.strip_suffix('\r').unwrap_or(part);
+                    if !part.is_empty() {
+                        lines.last_mut().unwrap().push((part, sp));
+                    }
+                }
+            }
+            // oxirgi \n dan keyingi böş qator hisobga olinmaydi (str::lines kabi)
+            if lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
+                lines.pop();
+            }
             let lhm = if b.lh > 0.0 { ((base_px as f32 * b.lh) as usize).max(1) } else { gfx::line_height(base_px, Font::Mono).max(base_px + 3) };
-            let lines: Vec<&str> = all.lines().collect();
             let h = lines.len() * lhm + u;
             deco.push(dfill(pad, y, maxw, h, if b.bgk != 0 && b.bg.is_some() { mix(b.bg.unwrap(), 0x000000, 20) } else if dark { 0x10151f } else { 0xeef0f3 }));
+            let base_col = b.color.unwrap_or(if dark { 0xd7e3c8 } else { 0x24292f });
             let mut yy = y + u / 2;
             for l in lines {
-                let w = gfx::text_width_mono(l, base_px);
+                let w: usize = l.iter().map(|(t, _)| gfx::text_width_mono(t, base_px)).sum();
                 let off = match b.align {
                     1 => (xr - x0).saturating_sub(w) / 2,
                     2 => (xr - x0).saturating_sub(w),
                     _ => 0,
                 };
-                items.push(WItem { x: x0 + off, y: yy, w, h: base_px, text: String::from(l), col: b.color.unwrap_or(if dark { 0xd7e3c8 } else { 0x24292f }), px: base_px, mono: true, link: None, el: b.el, button: false, underline: false, img: None, input: NO_EL, fx: 0, bold: false, det: NO_EL, clip: None, z: 0, ls: 0, tsh: None, ioff: (0, 0), filt: None, deco: 0, rot: 0, vs: 0, font: 0 });
+                let mut x = x0 + off;
+                for (t, sp) in l {
+                    let tw = gfx::text_width_mono(t, base_px);
+                    let col = sp.color.unwrap_or(if sp.link.is_some() { link_col } else { base_col });
+                    items.push(WItem { x, y: yy, w: tw.max(1), h: base_px, text: String::from(t), col, px: base_px, mono: true, link: sp.link.clone(), el: if sp.el != NO_EL { sp.el } else { b.el }, button: false, underline: sp.link.is_some() && sp.underline, img: None, input: NO_EL, fx: sp.fx, bold: sp.bold, det: NO_EL, clip: None, z: 0, ls: 0, tsh: None, ioff: (0, 0), filt: None, deco: sp.deco, rot: 0, vs: 0, font: 0 });
+                    x += tw;
+                }
                 yy += lhm;
             }
             y += h + if last_in_box { 0 } else { gap_bot };

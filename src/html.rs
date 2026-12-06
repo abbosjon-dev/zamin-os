@@ -325,7 +325,7 @@ pub struct VideoEl {
     pub dur_ms: u64,
     /// JS currentTime = … sörovi
     pub seek: Option<u64>,
-    /// 0 — yuklanmoqda, 1 — tayyor, 2 — xato / qöllanmaydigan format
+    /// 0 — yuklanmoqda, 1 — tayyor, 2 — xato / qöllanmaydigan format, 3 — tarmoqdan hali yuklanmagan (▶ bosilganda)
     pub state: u8,
     pub vw: u16,
     pub vh: u16,
@@ -3331,7 +3331,9 @@ fn cp1251(c: u8) -> char {
 }
 
 /// <link rel=stylesheet href=...> manzillari.
-pub fn stylesheet_links(src: &str) -> Vec<String> {
+/// Tashqi uslub jadvallari: (href, media). `rel="alternate stylesheet"` va
+/// `disabled` lar taşlanadi; media böş bölsa — hamma uçun.
+pub fn stylesheet_links(src: &str) -> Vec<(String, String)> {
     let low = src.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut from = 0;
@@ -3339,9 +3341,11 @@ pub fn stylesheet_links(src: &str) -> Vec<String> {
         let st = from + i;
         let Some(e) = low[st..].find('>') else { break };
         let tag = &src[st + 1..st + e];
-        if attr(tag, "rel").is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet")) {
+        let rel = attr(tag, "rel").map(|r| r.to_ascii_lowercase()).unwrap_or_default();
+        if rel.split_whitespace().any(|w| w == "stylesheet") && !rel.contains("alternate") && attr(tag, "disabled").is_none() {
             if let Some(h) = attr(tag, "href") {
-                out.push(h);
+                let media = attr(tag, "media").map(|m| String::from(m.trim())).unwrap_or_default();
+                out.push((h, media));
             }
         }
         from = st + e;
