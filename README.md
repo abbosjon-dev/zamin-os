@@ -288,6 +288,35 @@ Veb dvigatelining oxirgi bo'shliqlari to'ldirildi (0.0.44):
   `@font-face` shriftida yo'q belgi (masalan, Fraunces qism-to'plamida `Ş`, `Ğ`) `?` o'rniga tizim
   shriftidan chiziladi.
 
+### Brauzer: haqiqiy saytlar (0.0.45)
+
+| kun.uz (Tailwind v4, Next.js, WebP) | Hacker News (jadval maketi) |
+|---|---|
+| ![kun.uz](docs/web-real-kunuz.png) | ![Hacker News](docs/web-real-hn.png) |
+
+![Jadval ustunlari mazmun enida](docs/web-table-auto.png)
+
+Haqiqiy saytlarni oçiş uçun qilingan işlar:
+- **HTTP siqiş**: `Content-Encoding: gzip / deflate / br` (o'z inflate va Brotli dekoderlarimiz), tarmoq
+  xatolarida qayta urinişlar.
+- **Rasmlar**: **WebP** dekoderi — yöqotişli (VP8, video dekoderimiz qayta işlatiladi), yöqotişsiz (VP8L:
+  Huffman, rang keşi, bashorat/rang/yaşil-ayiriş/palitra transformatsiyalari) va **alfa kanal** (ALPH);
+  **progressiv JPEG**; PNG shaffofligi (tRNS, kulrang+alfa, RGBA) — rasmlar fon ustiga aralaşib çiziladi.
+- **JSON körinişi**: `application/json` javoblari rangli, çuqurlikka himoyalangan daraxt sifatida.
+- **Tailwind v4 / Next.js**: CSS identifikator escape'lari (`.md\:flex`, `.w-1\/2`), `inherit`,
+  `clip` / `clip-path: inset()` bilan yaşirilgan elementlar, React oqimli HTML (`$RC` almaştiriş),
+  `fill` rasmlar (`position:absolute; inset:0`), flex-grow:0 elementlar mazmun enida.
+- **Jadval algoritmi** (CSS `table-layout: auto`): ustun kengliklari butun jadval böyiça barça qatorlar
+  kataklarining tabiiy enidan, `colspan` / `rowspan` va `width` hisobga olinadi; böş kataklar ustun
+  joyini saqlaydi. **Quirks rejimi** (`<!DOCTYPE>` yöq): jadval `<center>` tekislaşini meros olmaydi.
+- **JavaScript**: sahifadagi 32 tagaça skript (jami 3 MB) bajariladi; haqiqiy optional chaining,
+  `static` bloklar, ichma-ich shablon satrlar.
+- Tarmoq sahifasi fon bermasa — standart oq kanvas.
+- Yadro qulaşi tuzatildi: juda tor ustundagi çekinişli ro'yxat (Wikipedia navboxlari).
+
+Hali to'liq emas (ochiq aytamiz): GitHub va Wikipedia kabi juda murakkab sahifalar oçiladi, lekin maketi
+asl brauzerdagidan farq qiladi; katta JS ilovalar (React SPA) qisman işlaydi.
+
 ### Brauzer: CSS3 — transform, animation, transition, flex-wrap (`zamin://css3`)
 
 | transform, `text-shadow`, `@keyframes`, `position: sticky` | `flex-wrap`, `align-items`, `aspect-ratio`, `object-fit` |
@@ -2170,7 +2199,7 @@ API kalit / apiKeyHelper / boşqa BASE_URL → rad etiladi, 3 ketma-ket tekşiru
 
 ## Versiyalaş
 
-Joriy versiya: **0.0.44**. Versiya har bir özgarişda emas, faqat işlaydigan
+Joriy versiya: **0.0.45**. Versiya har bir özgarişda emas, faqat işlaydigan
 bosqiç (etap) yakunlanganda kötariladi.
 - 0.0.2 — toʻliq grafik muhit (kiriş, oynada haqiqiy EL0 terminal, ilovalar)
   va backend mustahkamlaş (KASLR, FAT yoziş, X.509 tahlili).
@@ -2348,5 +2377,8 @@ bosqiç (etap) yakunlanganda kötariladi.
   Web API — `requestAnimationFrame`, `XMLHttpRequest`, WebSocket, Observerlar; veb komponentlar (`<template>`,
   custom elements, shadow DOM, `<slot>`); WOFF2 (o'z Brotli) va CFF shriftlar; `<video>` — o'z VP8 dekoderi,
   WebM demultipleksori, Vorbis ovoz, boshqaruv paneli; `zamin://web7` sahifasi.
+- 0.0.45 — **Haqiqiy saytlar**: HTTP siqiş (gzip/deflate/br), WebP (VP8/VP8L/alfa), progressiv JPEG,
+  rasm shaffofligi, JSON körinişi, Tailwind v4 / Next.js mosligi (kun.uz), jadval ustunlari algoritmi,
+  quirks rejimi, 32 skript, kaskad tezligi va progressiv çiziş, Wikipedia qulaşi tuzatildi.
 
 Versiya `Cargo.toml` da saqlanadi va yadro işga tuşganda ekranga çiqadi.

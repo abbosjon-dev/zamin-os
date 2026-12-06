@@ -10087,7 +10087,7 @@ localStorage.setItem("tashrif", String(k));
 document.cookie = "til=uz; path=/";
 document.getElementById("xotira").textContent = "localStorage: bu sahifa " + k + "-marta oçildi · cookie: " + document.cookie;
 </script>"##,
-        "zamin://malumot.json" => r##"{"tizim": "Zamin OS", "versiya": "0.0.44", "til": "Rust", "imkoniyatlar": ["JavaScript", "CSS", "fetch", "Promise", "formalar"], "yadrolar": 4, "ochiq": true}"##,
+        "zamin://malumot.json" => r##"{"tizim": "Zamin OS", "versiya": "0.0.45", "til": "Rust", "imkoniyatlar": ["JavaScript", "CSS", "fetch", "Promise", "formalar"], "yadrolar": 4, "ochiq": true}"##,
         "zamin://forma" => r##"<title>Formalar va fetch()</title>
 <style>
 body { background: #0f1724; color: #dbe3ee; }
@@ -10985,7 +10985,7 @@ zamin-karta,zamin-hisob{display:block;min-width:220px}
 <video src="zamin://video/yoq.mp4" width="200" height="112" controls></video></div>
 </div>
 <h2>marquee</h2>
-<marquee>Zamin OS 0.0.44 — HTML, CSS va JS bir bosqiçda</marquee>
+<marquee>Zamin OS 0.0.45 — HTML, CSS va JS bir bosqiçda</marquee>
 <script>
 const sab = document.getElementById("karta-sablon");
 class ZaminKarta extends HTMLElement {
@@ -13384,7 +13384,11 @@ fn lay_measure3(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, an
     lay(web, refs, 0, w, 0, skip, &mut ti, &mut td, &mut ta);
     let ir = items_right(&ti);
     let dr = td.iter().filter(|d| d.h > 0 || d.fill.is_some()).map(|d| d.x + d.w).fold(ir, usize::max);
-    let iw = ti.iter().map(|i| i.x + i.w).max().unwrap_or(0).saturating_sub(ti.iter().map(|i| i.x).min().unwrap_or(0));
+    // mazmun eni: elementlar va töla enga çözilmagan qutilar (fon rasmi / foni bor böş div — ▲ ikonka)
+    let narrow = || td.iter().filter(|d| (d.h > 0 || d.fill.is_some() || d.bgimg.is_some()) && d.w > 0 && d.w + 1 < w);
+    let lo = ti.iter().map(|i| i.x).chain(narrow().map(|d| d.x)).min().unwrap_or(0);
+    let hi = ti.iter().map(|i| i.x + i.w).chain(narrow().map(|d| d.x + d.w)).max().unwrap_or(0);
+    let iw = hi.saturating_sub(lo);
     let mut m = LAY_MEMO.lock();
     if m.len() < 20_000 {
         m.insert(key, (ir, dr, iw));
@@ -13614,7 +13618,9 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 None => pw,
             }
             // inline-block qutisi: eni — ustun eni (tor nişonlar kengaytirilmaydi)
-            .max(if c.ser == b.ibc { 1 } else { u * 4 });
+            // flex elementi (eni flex maketida aniqlangan) va CSS'da aniq eni berilgan quti
+            // (masalan, 10px ▲ ikonka) — kiçik çegarasiz
+            .max(if c.ser == b.ibc || c.ser == b.fcol || own.is_some_and(|o| !o.1) { 1 } else { u * 4 });
             // min-width: kamida şunça (ota eni çegarasida)
             let cw = if c.bx.minw > 0.0 { cw.max(lpx(c.bx.minw)).min(pw.max(cw)) } else { cw };
             let cx = px + if c.center { pw.saturating_sub(cw) / 2 } else { 0 };
@@ -13703,7 +13709,16 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                                 // öngga / markazga tekislangan mazmun (td align=right, <center>) —
                                 // çap siljiş ölçovga kirmasin: mazmun eni + katak çekinişlari
                                 let b0 = c.1[0];
+                                // flex elementining öz qutisi: çekiniş + çegara + gorizontal margin
+                                let ibox = b0.chain().into_iter().find(|x| x.ser == b0.fcol);
                                 let ins = 2 * lpx(b0.pad.max(0.0) + b0.bw);
+                                // (ichki maket kabi: körinadigan qutida padding kamida u/2)
+                                let ins = ibox.as_ref().map_or(ins, |x| {
+                                    let vis = x.bg.is_some() || x.bw > 0.0 || x.bx.bgimg.is_some();
+                                    let pp = if x.pad.is_sign_negative() { 0 } else { lpx(x.pad).max(if vis { u / 2 } else { 0 }) };
+                                    let bwp = if x.bw > 0.0 { lpx(x.bw).max(1) } else { 0 };
+                                    ins.max(2 * (pp + bwp)) + lpx(x.bx.ml.max(0.0)) + lpx(x.bx.mr.max(0.0)) + 1
+                                });
                                 if b0.align != 0 {
                                     iw + ins
                                 } else {
