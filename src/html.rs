@@ -142,7 +142,8 @@ pub struct Block {
     pub ford: i16,               // flex bolasi: order
     pub fself: u8,               // flex bolasi: align-self
     pub fgmin: f32,              // grid: auto-fill ustun eng kiçik eni (CSS px)
-    pub ftab: bool,              // flex konteyner — jadval qatori (<tr>): ustunlar mazmunga mutanosib
+    pub ftab: u32,               // jadval qatori (<tr>) bölsa — jadval seriyasi (0 — jadval emas)
+    pub tcol: u8,                // katakning jadvaldagi boşlang'iç ustuni + 1 (0 — nomaʼlum)
     pub ifilt: Option<css::Filt>, // rasm: öz filter i
     pub bx: css::BoxX,           // quti: vertikal padding, margin-left/right, fon rasmi, çegara uslubi
     pub fspan: u8,               // grid bolasi: grid-column span (255 — butun qator)
@@ -2074,6 +2075,7 @@ struct Open {
     empty: bool,    // :empty
     kids: Vec<Sib>, // hozirgaça oçilgan bolalar (+, ~, :nth-of-type uçun)
     txt: bool,      // faqat matn (bola elementlarsiz) — oldindan körib aniqlangan
+    tcol: u8,       // <td>/<th>: jadval ustuni + 1
 }
 
 /// Oçilgan bola element (tanlagiçlarda oldingi qöşni sifatida).
@@ -2167,6 +2169,8 @@ struct P {
     bdo_rtl: Vec<usize>,             // oçiq <bdo dir=rtl> lar (stek çuqurligi) — matn teskari
     tgrid: Vec<TGrid>,               // jadval qatorlari: rowspan egallagan ustunlar
     rs_new: bool,                    // oxirgi katak rowspan qöşdi (kengligini yozib qöyiş uçun)
+    next_tcol: u8,                   // oçilayotgan <td> ning jadval ustuni + 1
+    quirks: bool,                    // <!DOCTYPE> yöq — "quirks" rejimi (jadval text-align ni meros olmaydi)
     media: Option<(String, String, String, u16, u16)>, // <video>/<audio>: (turi, manba, poster, width, height)
     media_tag: String, // <video> ochiluvçi tegi (controls, autoplay, loop, muted)
     media_el: u16,
@@ -2258,6 +2262,20 @@ impl P {
             return Some(k - 1);
         }
         Some(k)
+    }
+    /// Blok jadval qatori içida bölsa — eng yaqin <table> seriyasi
+    fn tab_of(&self) -> u32 {
+        match self.flex_k() {
+            Some(k) if self.stack[k].tag == "tr" => self.stack[..k].iter().rposition(|o| o.tag == "table").map_or(0, |t| self.stack[t].serial),
+            _ => 0,
+        }
+    }
+    /// Katakning jadvaldagi ustuni (colspan / rowspan hisobga olingan), +1
+    fn tcol_of(&self) -> u8 {
+        match self.flex_k() {
+            Some(k) if self.stack[k].tag == "tr" => self.stack.get(k + 1).filter(|o| o.tag == "td" || o.tag == "th").map_or(0, |o| o.tcol),
+            _ => 0,
+        }
     }
     fn flush(&mut self) {
         if let Some(b) = self.cur.take() {
@@ -2428,7 +2446,7 @@ impl P {
             oser, okind, ow, owpx, oins, pk, aser, rdx, rdy, bdx, bdy, clear: st.clear,
             hser, hmin, hfix, lh: line_factor(&st),
             ws: st.ws, clip, ellip, op, bop, outer, z, fopt, fit: 0,
-            bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.flex_k().is_some_and(|k| self.stack[k].tag == "tr"), ifilt: None,
+            bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.tab_of(), tcol: self.tcol_of(), ifilt: None,
             bx: cs.bx, fspan: fchild.3, mcol: None, hmax, cser, ccols, cgap, wb: st.wb, tgrad: st.tgrad, fline: None, fchain,
         }
     }
@@ -3005,6 +3023,11 @@ impl P {
                 }
             }
         }
+        // Quirks rejimi (WHATWG 15.3.8): table { text-align: initial } — <center> içidagi jadval
+        // kataklari çapdan (CSS özi bergan tekislaş saqlanadi)
+        if name == "table" && self.quirks && st.align == self.top().align {
+            st.align = 0;
+        }
         if let Some(a) = attr(tag, "align") {
             st.align = match a.to_ascii_lowercase().as_str() {
                 "center" => 1,
@@ -3073,7 +3096,7 @@ impl P {
         } else {
             self.kids_mut().push(Sib { tag: String::from(name), id: String::new(), classes: Vec::new(), attrs: Vec::new() });
         }
-        self.stack.push(Open { tag: String::from(name), id, classes, sty: st, el, link, serial, input: NO_EL, rspan, nb, vars, attrs, nth, after, after_t: if self.need.2 { self.next_after_t } else { u32::MAX }, empty: self.need.2 && self.next_empty, kids: Vec::new(), txt: self.next_txt });
+        self.stack.push(Open { tag: String::from(name), id, classes, sty: st, el, link, serial, input: NO_EL, rspan, nb, vars, attrs, nth, after, after_t: if self.need.2 { self.next_after_t } else { u32::MAX }, empty: self.need.2 && self.next_empty, kids: Vec::new(), txt: self.next_txt, tcol: if name == "td" || name == "th" { self.next_tcol } else { 0 } });
     }
     /// `::before` / `::after` (`which`): joriy (steq tepasidagi) element uçun uslub va `content`
     /// hisoblanadi; bor bölsa — sintetik qator içi (yoki display: block / inline-block bölsa — blok)
@@ -3114,7 +3137,7 @@ impl P {
         }
         self.serial += 1;
         let (el, vars, nb) = (self.el(), self.top_vars(), self.doc.blocks.len());
-        self.stack.push(Open { tag: tag.clone(), id: String::new(), classes: Vec::new(), sty: st, el, link: None, serial: self.serial, input: NO_EL, rspan: 1, nb, vars, attrs: Vec::new(), nth: 0, after: u32::MAX, after_t: u32::MAX, empty: false, kids: Vec::new(), txt: false });
+        self.stack.push(Open { tag: tag.clone(), id: String::new(), classes: Vec::new(), sty: st, el, link: None, serial: self.serial, input: NO_EL, rspan: 1, nb, vars, attrs: Vec::new(), nth: 0, after: u32::MAX, after_t: u32::MAX, empty: false, kids: Vec::new(), txt: false, tcol: 0 });
         self.bump_counters(&st);
         let text = if text.contains('\u{E000}') { fill_counters(&text, &self.counters) } else { text };
         if !text.is_empty() {
@@ -3178,6 +3201,7 @@ impl P {
     }
     /// Yangi katak: avval egallangan ustunlarni töldiradi, keyin rowspan ni yozib qöyadi.
     fn rs_cell(&mut self, tag: &str) {
+        self.next_tcol = 0;
         self.rs_fill(false);
         let Some(g) = self.tgrid.last_mut() else { return };
         if !g.in_row {
@@ -3188,6 +3212,7 @@ impl P {
         if r > 1 {
             g.pend.push(Pend { start: g.col, n, left: r - 1, row: g.row, fw: None, grow: n as f32 });
         }
+        self.next_tcol = (g.col + 1).min(255) as u8;
         g.col += n;
         if r > 1 {
             self.rs_new = true;
@@ -3683,7 +3708,7 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
     let rules: Vec<Rule> = rules.to_vec();
     let dynb = rules.iter().any(|r| r.sel.iter().any(|ch| ch.last().is_some_and(|c| c.hover || c.focus != 0))) || css::has_pseudo_kind(&rules, 1);
     let pe_more = (css::has_pe(&rules, css::PE_FIRST_LETTER) as u8) | ((css::has_pe(&rules, css::PE_MARKER) as u8) << 1) | ((css::has_pe(&rules, css::PE_PLACEHOLDER) as u8) << 2) | ((css::has_pe(&rules, css::PE_FIRST_LINE) as u8) << 3);
-    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, next_txt: false, pse: false, sibs: None };
+    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, next_tcol: 0, quirks: { let h = String::from_utf8_lossy(&src.as_bytes()[..src.len().min(2048)]).to_ascii_lowercase(); !h.contains("<!doctype") && h.contains("<html") }, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, next_txt: false, pse: false, sibs: None };
     p.need = css::needs(&p.rules);
     p.pse = css::has_pseudo(&p.rules);
     // content: attr(…) — element atributlari saqlanişi kerak
@@ -4629,7 +4654,7 @@ pub fn plain(text: &str) -> Doc {
         oser: 0, okind: 0, ow: None, owpx: 0.0, oins: [None; 4], pk: 0, aser: 0, rdx: 0.0, rdy: 0.0, bdx: 0.0, bdy: 0.0, clear: 0,
         hser: 0, hmin: 0.0, hfix: false, lh: 0.0,
         ws: 0, clip: 0, ellip: false, op: 255, bop: 255, outer: Vec::new(), z: 0, fopt: 0, fit: 0,
-        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: false, ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(),
+        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: 0, tcol: 0, ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(),
     });
     d
 }

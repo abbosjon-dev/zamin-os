@@ -152,6 +152,17 @@ for c in os.environ.get("CLICKS","").split(";"):
         elif a[0]=="2": raw_click(int(a[1]),int(a[2])); time.sleep(0.12); raw_click(int(a[1]),int(a[2])); time.sleep(1.5)
         elif a[0]=="c0": raw_click(int(a[1]),int(a[2]))
         elif a[0]=="snap": snap(a[1])
+        elif a[0]=="regs":
+            # qotiş tahlili: barça yadrolarning PC/LR qiymatlari (N marta) → OUT.regs
+            import re as _re
+            with open(OUT+".regs","a") as rf:
+                for _ in range(int(a[1]) if len(a)>1 else 5):
+                    r=json.loads(qcmd({"execute":"human-monitor-command","arguments":{"command-line":"info registers -a"}})).get("return","")
+                    rf.write(" ".join(_re.findall(r"PC=[0-9a-f]+",r))+"\n")
+                    for blk in r.split("CPU#")[1:]:
+                        m=_re.search(r"X30=([0-9a-f]+)",blk)
+                        if m: rf.write(" LR="+m.group(1))
+                    rf.write("\n"); time.sleep(0.5)
         elif a[0]=="t": typetext(",".join(a[1:]))
         elif a[0]=="bs":
             for _ in range(int(a[1])): key("backspace")

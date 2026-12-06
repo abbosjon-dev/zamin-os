@@ -11252,7 +11252,13 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         }
         crate::println!("[veb ] tahlil: {} blok, {} element, {} ms", doc.blocks.len(), doc.elems.len(), crate::timer::uptime_ms() - t0);
         // Skriptlar (tartib saqlanadi)
-        for s in doc.scripts.iter().take(12) {
+        // Skript çegarasi: 32 ta va jami 3 MB (katta to'plamlar interpretatorni qotirmasin)
+        let mut js_bytes = 0usize;
+        for s in doc.scripts.iter().take(32) {
+            if js_bytes > 3 * 1024 * 1024 {
+                break;
+            }
+            let before = scripts.len();
             match s {
                 crate::html::Script::Inline(c) => scripts.push(c.clone()),
                 crate::html::Script::Src(u) => {
@@ -11272,6 +11278,9 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
                         }
                     }
                 }
+            }
+            if scripts.len() > before {
+                js_bytes += scripts.last().map_or(0, |x| x.len());
             }
         }
         // Rasmlar
@@ -12648,9 +12657,11 @@ fn apply_fx(web: &Web, items: &mut [WItem], deco: &mut [Deco], page_bg: Color) {
 fn web_layout(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
     let t0 = crate::timer::uptime_ms();
     LAY_MEMO.lock().clear();
+    TAB_MEMO.lock().clear();
     LAY_T0.store(t0, Ordering::Relaxed);
     let r = web_layout_in(web, width);
     LAY_MEMO.lock().clear();
+    TAB_MEMO.lock().clear();
     let dt = crate::timer::uptime_ms() - t0;
     if dt > 300 {
         crate::println!("[veb ] maket: {} element, {} ms", r.0.len(), dt);
@@ -13344,6 +13355,8 @@ fn ellipsize(items: &mut Vec<WItem>, a: usize, e: usize, xr: usize) {
 
 /// Ölçaş keşi: (birinçi blok, blok soni, oxirgi blok, en, skip) → (kontent öng çeti, bezak bilan öng çet).
 /// Ichma-ich flex / float / jadval ölçovlari har darajada qayta maketlanmasin (aks holda eksponensial).
+/// Jadval ustunlari keşi: (jadval seriyasi, eni) → ustun kengliklari
+static TAB_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(u32, usize), Vec<usize>>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 
 static LAY_T0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -13667,7 +13680,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             } else {
                 b.gcols.max(1) as usize
             };
-            let per_row = if b.fmode == 3 { gcols.min(cols.len().max(1)) } else { cols.len().clamp(1, 8) };
+            let per_row = if b.fmode == 3 { gcols.min(cols.len().max(1)) } else if b.ftab != 0 { cols.len().max(1) } else { cols.len().clamp(1, 8) };
             // fgap < 0 — border-collapse: kataklar bir-biriga tegib turadi
             let gap = if b.fgap > 0.0 { lpx(b.fgap) } else if b.fgap < 0.0 { 0 } else { u / 2 };
             let row_gap = if b.fgap < 0.0 { 0 } else if b.fgap > 0.0 { gap } else { u / 4 };
@@ -13676,7 +13689,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             let wrap = b.fopt & 1 != 0 && b.fmode == 1;
             // Qator (flex / jadval): ösmaydigan va eni berilmagan elementlar mazmun enida
             // (jadval qatorlari — hozirça teng: ustunlar butun jadval bö'yiça mos kelişi kerak)
-            let content_sized = !wrap && b.fmode == 1 && !b.ftab && cols.iter().any(|c| c.1[0].fw.is_none() && c.1[0].fgrow <= 0.0);
+            let content_sized = !wrap && b.fmode == 1 && b.ftab == 0 && cols.iter().any(|c| c.1[0].fw.is_none() && c.1[0].fgrow <= 0.0);
             let natural: Vec<usize> = if wrap || content_sized {
                 cols.iter()
                     .map(|c| match c.1[0].fw {
@@ -13704,6 +13717,124 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     .collect()
             } else {
                 Vec::new()
+            };
+            // Jadval: ustun kengliklari butun jadval böyiça — barça qatorlar kataklarining tabiiy
+            // eni (colspan / rowspan hisobga olinadi), ortgan joy mazmunga mutanosib, sig'masa —
+            // tor ustunlar öz enida, kenglari qolganini bölişadi (CSS "auto" jadval algoritmi)
+            let cell_start = |cells: &[(u32, Vec<&crate::html::Block>)]| -> Vec<(usize, usize)> {
+                let mut col = 0usize;
+                cells.iter().map(|c| {
+                    let c0 = c.1[0];
+                    let start = if c0.tcol > 0 { (c0.tcol - 1) as usize } else { col };
+                    let span = if c0.fgrow >= 2.0 { (c0.fgrow as usize).min(12) } else { 1 };
+                    col = start + span;
+                    (start, span)
+                }).collect()
+            };
+            let tab_cells: Option<(Vec<usize>, Vec<usize>)> = if b.ftab != 0 && !wrap && b.fmode == 1 {
+                let cached = TAB_MEMO.lock().get(&(b.ftab, full)).cloned();
+                let colw = match cached {
+                    Some(v) => v,
+                    None => {
+                        let (mut nat, mut fix): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+                        let mut wide: Vec<(usize, usize, usize)> = Vec::new();
+                        let (mut i, mut nrows) = (0usize, 0usize);
+                        while i < vis.len() && nrows < 400 {
+                            let x = vis[i];
+                            if x.ftab != b.ftab || x.flex == 0 {
+                                i += 1;
+                                continue;
+                            }
+                            let mut j = i;
+                            while j < vis.len() && vis[j].flex == x.flex {
+                                j += 1;
+                            }
+                            nrows += 1;
+                            let mut cells: Vec<(u32, Vec<&crate::html::Block>)> = Vec::new();
+                            for y in &vis[i..j] {
+                                match cells.iter_mut().find(|c| c.0 == y.fcol) {
+                                    Some(c) => c.1.push(y),
+                                    None => cells.push((y.fcol, alloc::vec![*y])),
+                                }
+                            }
+                            for (c, (start, span)) in cells.iter().zip(cell_start(&cells)) {
+                                let c0 = c.1[0];
+                                if nat.len() < start + span {
+                                    nat.resize(start + span, 0);
+                                    fix.resize(start + span, 0);
+                                }
+                                let (ir, dr, iw) = lay_measure3(web, &c.1, full, x.flex, anc);
+                                let ins = 2 * lpx(c0.pad.max(0.0) + c0.bw);
+                                let w = if c0.align != 0 {
+                                    iw + ins
+                                } else {
+                                    let ir2 = if ir + 1 >= full { iw + ins } else { ir };
+                                    if dr + 1 >= full { ir2 } else { dr.max(ir2) }
+                                }
+                                .clamp(u / 2, full);
+                                let f = match c0.fw {
+                                    Some((v, true)) => pcw(full, v, c0.fwpx).min(full),
+                                    Some((v, false)) => lpx(v).min(full),
+                                    None => 0,
+                                };
+                                if span == 1 {
+                                    nat[start] = nat[start].max(w);
+                                    fix[start] = fix[start].max(f);
+                                } else {
+                                    wide.push((start, span, w));
+                                }
+                            }
+                            i = j;
+                        }
+                        // colspan kataklari: yetmagan joy qamragan ustunlarga teng bölinadi
+                        for (start, span, w) in wide {
+                            let have: usize = nat[start..start + span].iter().sum::<usize>() + gap * (span - 1);
+                            if have < w {
+                                let add = (w - have) / span;
+                                for v in nat[start..start + span].iter_mut() {
+                                    *v += add;
+                                }
+                            }
+                        }
+                        let n = nat.len().max(1);
+                        nat.resize(n, 0);
+                        fix.resize(n, 0);
+                        let avail = full.saturating_sub(gap * (n - 1));
+                        let mut w: Vec<usize> = (0..n).map(|c| if fix[c] > 0 { fix[c] } else { nat[c] }).collect();
+                        let sum: usize = w.iter().sum();
+                        if sum <= avail {
+                            let free: Vec<usize> = (0..n).filter(|&c| fix[c] == 0).collect();
+                            let fs: usize = free.iter().map(|&c| nat[c]).sum();
+                            let extra = avail - sum;
+                            if fs > 0 {
+                                for &c in &free {
+                                    w[c] += extra * nat[c] / fs;
+                                }
+                            }
+                        } else {
+                            let small = avail / n;
+                            let keep: usize = w.iter().filter(|&&v| v <= small).sum();
+                            let big: usize = w.iter().filter(|&&v| v > small).sum();
+                            let left = avail.saturating_sub(keep);
+                            for v in w.iter_mut().filter(|v| **v > small) {
+                                *v = (*v * left / big.max(1)).max(u * 2);
+                            }
+                        }
+                        TAB_MEMO.lock().insert((b.ftab, full), w.clone());
+                        w
+                    }
+                };
+                let mut ws = Vec::new();
+                let mut xs = Vec::new();
+                for (start, span) in cell_start(&cols) {
+                    let s0 = start.min(colw.len());
+                    let s1 = (start + span).min(colw.len());
+                    xs.push(colw[..s0].iter().sum::<usize>() + gap * s0);
+                    ws.push((colw[s0..s1].iter().sum::<usize>() + gap * (s1 - s0).saturating_sub(1)).max(u));
+                }
+                Some((ws, xs))
+            } else {
+                None
             };
             let span_of = |c: &(u32, Vec<&crate::html::Block>)| match c.1[0].fspan {
                 0 | 1 => 1,
@@ -13823,6 +13954,10 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 } else {
                     widths
                 };
+                let widths: Vec<usize> = match &tab_cells {
+                    Some((tw, _)) => tw[rr.clone()].to_vec(),
+                    None => widths,
+                };
                 let total: usize = widths.iter().sum::<usize>() + gap * (n.saturating_sub(1));
                 let extra = full.saturating_sub(total);
                 let (mut x, step_extra) = match b.fjust {
@@ -13840,6 +13975,9 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 for (ri, (c, w)) in row.iter().zip(widths.iter()).enumerate() {
                     if gspan {
                         x = page_pad + gcol[rr.start + ri] * (slot + gap);
+                    }
+                    if let Some((_, tx)) = &tab_cells {
+                        x = page_pad + tx[rr.start + ri];
                     }
                     let d0 = deco.len();
                     let i0 = items.len();
@@ -14227,7 +14365,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
         // dir="rtl": chekiniş (ro'yxat, iqtibos) öng tomonda, belgilar — öngda
         let rtl = b.rtl;
         let x0 = pad + if rtl { 0 } else { indent };
-        let xr = pad + maxw - if rtl { indent } else { 0 };
+        let xr = (pad + maxw).saturating_sub(if rtl { indent } else { 0 });
         if b.summary {
             // ▶ / ▼ — bosilsa <details> oçiladi
             let open = doc.details.get(b.det as usize).copied().unwrap_or(false);
@@ -14237,6 +14375,8 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
         }
         let x0 = if b.summary && !rtl { x0 + base_px + u / 3 } else { x0 };
         let xr = if b.summary && rtl { xr.saturating_sub(base_px + u / 3) } else { xr };
+        // juda tor ustun (çekiniş ustun enidan katta) — matn sohasi kamida bir birlik
+        let xr = xr.max(x0 + u);
         // ro'yxat belgisi: ltr — matndan çapda, rtl — öngda
         let mark_x = |tw: usize| if rtl { xr + u / 3 } else { x0.saturating_sub(tw + u / 3) };
         if let HK::Li(d, n) = b.kind {
