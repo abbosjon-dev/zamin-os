@@ -274,14 +274,13 @@ impl<'a> P<'a> {
             self.i += 1;
             cls.neg = true;
         }
-        let mut first = true;
         loop {
             let c = self.peek().ok_or_else(|| String::from("']' yetişmaydi"))?;
             self.i += 1;
-            if c == ']' && !first {
+            // JS: birinçi ']' ham sinfni yopadi — `[]` heç narsa, `[^]` istalgan belgi
+            if c == ']' {
                 break;
             }
-            first = false;
             let lo = if c == '\\' {
                 let e = self.peek().ok_or_else(|| String::from("']' yetişmaydi"))?;
                 self.i += 1;

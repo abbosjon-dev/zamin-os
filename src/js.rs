@@ -36,6 +36,28 @@ const PUNCT: [&str; 60] = [
 ];
 
 /// '/' bu yerda böliş emas, RegExp boşlanişi bölişi mumkinmi (oldingi leksemaga qarab)?
+/// Oxirgi leksema `if (…)`, `for (…)`, `while (…)`, `with (…)` sarlavhasini yopuvçi `)` mi?
+/// (`for (const x of a) /re/.test(x)` — bu yerda '/' RegExp boşlanişi.)
+fn ctrl_paren_close(out: &[Tok]) -> bool {
+    if !matches!(out.last(), Some(Tok::P(")"))) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for k in (0..out.len()).rev() {
+        match &out[k] {
+            Tok::P(")") => depth += 1,
+            Tok::P("(") => {
+                depth -= 1;
+                if depth == 0 {
+                    return k > 0 && matches!(&out[k - 1], Tok::Id(w) if matches!(w.as_str(), "if" | "for" | "while" | "with"));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn regex_allowed(prev: Option<&Tok>) -> bool {
     match prev {
         None => true,
@@ -43,6 +65,60 @@ fn regex_allowed(prev: Option<&Tok>) -> bool {
         Some(Tok::Id(k)) => matches!(k.as_str(), "return" | "typeof" | "case" | "in" | "of" | "new" | "delete" | "void" | "throw" | "else" | "do" | "instanceof" | "await" | "yield"),
         Some(Tok::P(p)) => !matches!(*p, ")" | "]" | "}" | "++" | "--"),
     }
+}
+
+/// Shablon satri tanasini ötkazadi: `j` — oçuvçi ` dan keyingi belgi; natija — yopuvçi ` indeksi.
+/// `${…}` içidagi ifodalar (satrlar, ichma-ich shablonlar bilan) hisobga olinadi.
+fn skip_tmpl(c: &[char], mut j: usize) -> usize {
+    while j < c.len() {
+        match c[j] {
+            '\\' => j += 2,
+            '`' => return j,
+            '$' if c.get(j + 1) == Some(&'{') => j = skip_js_expr(c, j + 2) + 1,
+            _ => j += 1,
+        }
+    }
+    c.len()
+}
+
+/// `${` dan keyingi ifodani ötkazadi; natija — mos yopuvçi `}` indeksi.
+fn skip_js_expr(c: &[char], mut j: usize) -> usize {
+    let mut depth = 1usize;
+    while j < c.len() {
+        match c[j] {
+            q @ ('"' | '\'') => {
+                j += 1;
+                while j < c.len() && c[j] != q {
+                    j += if c[j] == '\\' { 2 } else { 1 };
+                }
+            }
+            '`' => j = skip_tmpl(c, j + 1),
+            // RegExp literali (oldingi muhim belgi operator bölsa): içidagi qoştirnoq satr emas
+            '/' if c[..j].iter().rev().find(|x| !x.is_whitespace()).is_none_or(|p| "(,=:[!&|?{};+-*%<>~^".contains(*p)) && c.get(j + 1).is_some_and(|n| *n != '/' && *n != '*') => {
+                j += 1;
+                let mut cls = false;
+                while j < c.len() && (c[j] != '/' || cls) && c[j] != '\n' {
+                    match c[j] {
+                        '\\' => j += 1,
+                        '[' => cls = true,
+                        ']' => cls = false,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return j;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    c.len()
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
@@ -69,7 +145,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             i += 2;
             continue;
         }
-        if c == '/' && regex_allowed(out.last()) {
+        if c == '/' && (regex_allowed(out.last()) || ctrl_paren_close(&out)) {
             // doimiy ifoda literali: /…/bayroqlar
             let mut j = i + 1;
             let mut in_cls = false;
@@ -123,7 +199,24 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 out.push(Tok::Num(u64::from_str_radix(&h, 16).unwrap_or(0) as f64));
                 continue;
             }
-            while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.' || b[i] == '_') {
+            // 0b / 0o — ikkilik va sakkizlik
+            if c == '0' && i + 1 < b.len() && matches!(b[i + 1], 'b' | 'B' | 'o' | 'O') {
+                let radix = if matches!(b[i + 1], 'b' | 'B') { 2 } else { 8 };
+                i += 2;
+                let h0 = i;
+                while i < b.len() && (b[i].is_digit(radix) || b[i] == '_') {
+                    i += 1;
+                }
+                let h: String = b[h0..i].iter().filter(|c| **c != '_').collect();
+                out.push(Tok::Num(u64::from_str_radix(&h, radix).unwrap_or(0) as f64));
+                continue;
+            }
+            // faqat bitta kasr nuqtasi: `1..toString()` — "1." va ".toString"
+            let mut dot = false;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == '_' || (b[i] == '.' && !dot)) {
+                if b[i] == '.' {
+                    dot = true;
+                }
                 i += 1;
             }
             let mut e = 0i32;
@@ -157,6 +250,13 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 v *= powi(10.0, e);
             }
             out.push(Tok::Num(v));
+            continue;
+        }
+        if c == '`' {
+            // shablon: xom matn (ichma-ich `${ `…` }` lar bilan), keyin parse_tmpl yeçadi
+            let end = skip_tmpl(&b, i + 1);
+            out.push(Tok::Tmpl(b[i + 1..end.min(b.len())].iter().collect()));
+            i = end + 1;
             continue;
         }
         if c == '"' || c == '\'' || c == '`' {
@@ -204,8 +304,11 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             out.push(Tok::Id(b[st..i].iter().collect()));
             continue;
         }
-        let rest: String = b[i..(i + 3).min(b.len())].iter().collect();
-        match PUNCT.iter().find(|p| rest.starts_with(**p)) {
+        // eng uzun operator 4 belgi (>>>=)
+        let rest: String = b[i..(i + 4).min(b.len())].iter().collect();
+        // `a?.5:1` — ternar va .5 soni (optional chaining emas)
+        let qdot_num = rest.starts_with("?.") && b.get(i + 2).is_some_and(|c| c.is_ascii_digit());
+        match PUNCT.iter().find(|p| rest.starts_with(**p) && !(qdot_num && **p == "?.")) {
             Some(p) => {
                 out.push(Tok::P(p));
                 i += p.chars().count();
@@ -292,6 +395,12 @@ enum Expr {
     Yield(Option<Box<Expr>>, bool), // (qiymat, yield* — delegatsiya)
     Class(Rc<ClassDef>),
     Re(Rc<str>, Rc<str>),
+    /// Optional chaining: `a?.` — a null/undefined bölsa zanjir qisqa tutashadi
+    Opt(Box<Expr>),
+    /// `f?.()` — çaqiriluvçi null/undefined bölsa qisqa tutashuv (this saqlanadi)
+    OptCallee(Box<Expr>),
+    /// `?.` bor zanjir: qisqa tutashuvni undefined ga aylantiradi
+    Chain(Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -1265,6 +1374,12 @@ impl Parser {
             if *self.peek() == Tok::Eof {
                 return Err(String::from("class: '}' yetişmaydi"));
             }
+            // static { … } — klass boşlanğiç bloki (this — klassning özi)
+            if self.is_id("static") && matches!(self.peek2(), Tok::P("{")) {
+                self.i += 1;
+                sfields.push(Stmt::Block(self.block()?));
+                continue;
+            }
             let after_kw = |p: &Parser| matches!(p.peek2(), Tok::Id(_) | Tok::Str(_) | Tok::P("["));
             let mut is_static = false;
             if self.is_id("static") && after_kw(self) {
@@ -1782,8 +1897,23 @@ impl Parser {
         } else {
             self.primary()?
         };
+        let mut opt = false;
         loop {
-            if self.eat(".") || self.eat("?.") {
+            if self.eat("?.") {
+                opt = true;
+                let base = Expr::Opt(Box::new(e));
+                if self.eat("(") {
+                    // f?.(…) — Opt ni olib, çaqiriluvçi sifatida (this bog'lanişi saqlanadi)
+                    let Expr::Opt(c) = base else { unreachable!() };
+                    e = Expr::Call(Box::new(Expr::OptCallee(c)), self.args()?);
+                } else if self.eat("[") {
+                    let i = self.expr()?;
+                    self.expect("]")?;
+                    e = Expr::Idx(Box::new(base), Box::new(i));
+                } else {
+                    e = Expr::Mem(Box::new(base), self.ident()?);
+                }
+            } else if self.eat(".") {
                 e = Expr::Mem(Box::new(e), self.ident()?);
             } else if self.eat("[") {
                 let i = self.expr()?;
@@ -1799,7 +1929,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(e)
+        Ok(if opt { Expr::Chain(Box::new(e)) } else { e })
     }
     fn primary(&mut self) -> PR<Expr> {
         if stack_left() < 12 * 1024 {
@@ -1970,17 +2100,9 @@ fn parse_tmpl(raw: &str) -> PR<Vec<TPart>> {
             continue;
         }
         if c[i] == '$' && i + 1 < c.len() && c[i + 1] == '{' {
-            let mut d = 1;
-            let mut j = i + 2;
-            while j < c.len() && d > 0 {
-                if c[j] == '{' {
-                    d += 1;
-                } else if c[j] == '}' {
-                    d -= 1;
-                }
-                j += 1;
-            }
-            let inner: String = c[i + 2..j - 1].iter().collect();
+            let close = skip_js_expr(&c, i + 2).min(c.len());
+            let j = (close + 1).min(c.len());
+            let inner: String = c[i + 2..close].iter().collect();
             if !s.is_empty() {
                 parts.push(TPart::S(core::mem::take(&mut s)));
             }
@@ -2347,6 +2469,8 @@ enum Ctl {
     BrkL(Rc<str>),
     ContL(Rc<str>),
     Throw(Value),
+    /// optional chaining qisqa tutashuvi (Expr::Chain da ushlanadi)
+    Short,
 }
 
 type R = Result<Value, Ctl>;
@@ -5700,6 +5824,7 @@ impl Engine {
             Expr::Assign(op, target, rhs) => return self.eval_assign(op, target, rhs, env, doc),
             Expr::Upd(prefix, inc, target) => return self.eval_upd(*prefix, *inc, target, env, doc),
             Expr::Mem(o, k) => return self.eval_mem(o, k, env, doc),
+            Expr::Opt(_) | Expr::Chain(_) | Expr::OptCallee(_) => return self.eval_opt(e, env, doc),
             Expr::Idx(o, k) => return self.eval_idx(o, k, env, doc),
             Expr::Call(callee, args) => return self.eval_call(callee, args, env, doc),
             Expr::New(c, args) => return self.eval_new(c, args, env, doc),
@@ -5734,6 +5859,47 @@ impl Engine {
                 }
                 binop_r(op, &l, &r)?
         })
+    }
+
+    /// `f?.()` çaqiriluvçisi: (funksiya, this); null/undefined — qisqa tutashuv.
+    #[inline(never)]
+    fn opt_callee(&mut self, inner: &Expr, env: &Env, doc: &mut Doc) -> Result<(Value, Value), Ctl> {
+        let (f, this) = match inner {
+            Expr::Mem(o, k) => {
+                let ov = self.eval(o, env, doc)?;
+                (self.get(&ov, k, doc)?, ov)
+            }
+            Expr::Idx(o, k) => {
+                let ov = self.eval(o, env, doc)?;
+                let kv = key_of(&self.eval(k, env, doc)?);
+                (self.get(&ov, &kv, doc)?, ov)
+            }
+            c => (self.eval(c, env, doc)?, Value::Undef),
+        };
+        if matches!(f, Value::Undef | Value::Null) {
+            return Err(Ctl::Short);
+        }
+        Ok((f, this))
+    }
+
+    /// Optional chaining tugunlari: Opt / OptCallee — null/undefined da qisqa tutashuv,
+    /// Chain — uni undefined ga aylantiradi.
+    #[inline(never)]
+    fn eval_opt(&mut self, e: &Expr, env: &Env, doc: &mut Doc) -> R {
+        match e {
+            Expr::Chain(x) => match self.eval(x, env, doc) {
+                Err(Ctl::Short) => Ok(Value::Undef),
+                r => r,
+            },
+            Expr::Opt(o) | Expr::OptCallee(o) => {
+                let v = self.eval(o, env, doc)?;
+                if matches!(v, Value::Undef | Value::Null) {
+                    return Err(Ctl::Short);
+                }
+                Ok(v)
+            }
+            _ => Ok(Value::Undef),
+        }
     }
 
     #[inline(never)]
@@ -5799,6 +5965,7 @@ impl Engine {
                         let kv = key_of(&self.eval(k, env, doc)?);
                         (self.get(&ov, &kv, doc)?, ov)
                     }
+                    Expr::OptCallee(inner) => self.opt_callee(inner, env, doc)?,
                     c => (self.eval(c, env, doc)?, Value::Undef),
                 };
                 let av = self.eval_list(args, env, doc)?;
@@ -9471,6 +9638,15 @@ pub fn self_test() -> Result<usize, String> {
         ("'Salom Dunyo'.toUpperCase().split(' ')[1]", "DUNYO"),
         ("try { throw 'xato'; } catch (e) { 'ushlandi: ' + e }", "ushlandi: xato"),
         ("[1, 2, 3, 4].filter(x => x % 2 == 0).reduce((s, x) => s + x, 0)", "6"),
+        // Optional chaining: qisqa tutashuv, ?.[ ], ?.( ) va this saqlaniş
+        ("let u; const o = {a: {b: 2}, f() { return this.a.b; }}; [u?.x, u?.x.y.z, o?.a?.b, o.q?.(), o.f?.(), u?.[0], o?.['a'].b].join(',')", ",,2,,2,,2"),
+        ("let n = 0; const z = null; z?.m(n++); n + (z?.k ?? 'yöq')", "0yöq"),
+        // static { } bloki, >>>=, 1..toString, 0b / 0o, ichma-ich shablonlar
+        ("class C { static v = 1; static { this.v += 41; } } C.v", "42"),
+        ("let x = -1; x >>>= 28; x + '|' + 1..toString() + '|' + (0b101 + 0o17)", "15|1|20"),
+        ("const t = 'u'; `a${t ? `b${t}` : 'c'}d` + `${'}'}`", "abud}"),
+        // RegExp: [^] (istalgan belgi), sarlavha `)` dan keyingi RegExp, ?.5 — ternar
+        ("/a[^]c/.test('a\nc') + '|' + (() => { for (const s of ['x-y']) if (/-/.test(s)) return 'ok'; })() + '|' + (true?.5:1)", "true|ok|0.5"),
     ];
     let mut n = 0;
     for &(code, want) in cases {
