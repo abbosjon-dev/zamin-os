@@ -2645,6 +2645,15 @@ impl P {
         if self.hidden() && self.cur.as_ref().is_some_and(|b| !b.hidden) {
             return;
         }
+        // Yangi blok yaşirin qator elementi (display:none <span>) içida boşlanmasin — aks holda
+        // undan keyingi körinadigan matn ham yaşirin blokka tuşadi (Wikipedia mundarija raqamlari)
+        if self.hidden() && self.cur.as_ref().is_none_or(|b| b.spans.is_empty()) {
+            if let Some(h) = self.stack.iter().position(|o| o.sty.hidden) {
+                if h > 0 && self.stack[h].sty.block != Some(true) && !matches!(self.stack[h].tag.as_str(), "div" | "li" | "ul" | "ol" | "p" | "section" | "nav" | "table" | "tr" | "td" | "details" | "dialog" | "form" | "header" | "footer" | "aside" | "main" | "article") {
+                    return;
+                }
+            }
+        }
         let mut s = decode_entities(t);
         let depth = self.stack.len();
         self.bdo_rtl.retain(|&d| d <= depth);

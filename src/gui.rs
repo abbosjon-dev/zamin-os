@@ -12678,7 +12678,12 @@ fn web_layout_in(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
         .doc
         .blocks
         .iter()
-        .filter(|b| !b.hidden && !(b.kind == HK::P && b.spans.iter().all(|s| s.text.is_empty() && s.input == NO_EL)))
+        .filter(|b| {
+            let empty = b.spans.iter().all(|s| s.text.is_empty() && s.input == NO_EL);
+            // böş paragraf va belgisiz (list-style: none) böş ro'yxat bandi — faqat id langari
+            // (Wikipedia mundarijasi: har <li id> dan keyin bir qator böşliq qolardi)
+            !b.hidden && !(empty && (b.kind == HK::P || matches!(b.kind, HK::Li(..)) && b.mark == crate::html::MARK_NONE))
+        })
         .collect();
     let mut anc = alloc::vec![(0u32, u, u / 2, width.saturating_sub(u * 2))];
     let y = lay(web, &vis, u, width.saturating_sub(u * 2), u / 2, 0, &mut items, &mut deco, &mut anc);
