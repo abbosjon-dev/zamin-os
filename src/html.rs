@@ -2072,6 +2072,7 @@ struct Open {
     after_t: u32,   // ... şu turdagilari
     empty: bool,    // :empty
     kids: Vec<Sib>, // hozirgaça oçilgan bolalar (+, ~, :nth-of-type uçun)
+    txt: bool,      // faqat matn (bola elementlarsiz) — oldindan körib aniqlangan
 }
 
 /// Oçilgan bola element (tanlagiçlarda oldingi qöşni sifatida).
@@ -2176,6 +2177,7 @@ struct P {
     next_after: u32,                 // oçilayotgan elementdan keyingi aka-ukalar soni (oldindan körilgan)
     next_after_t: u32,               // ... şu turdagilari
     next_empty: bool,                // oçilayotgan element böş (:empty)
+    next_txt: bool,                  // oçilayotgan element faqat matnli
     sibs: Option<BTreeMap<usize, (u32, u32)>>, // sibling_counts keşi
 }
 
@@ -2246,6 +2248,16 @@ impl P {
     fn hidden(&self) -> bool {
         self.top().hidden
     }
+    /// Eng yaqin flex / grid konteyner (stek indeksi). Faqat matnli flex elementi (masalan
+    /// `<a class="flex items-center">Matn</a>`) tashqi flex qatorining ustuni sifatida
+    /// olinadi — aks holda har biri alohida konteynerga aylanib, qator ustma-ust tuşadi.
+    fn flex_k(&self) -> Option<usize> {
+        let k = self.stack.iter().rposition(|o| o.sty.flex == 1 || o.sty.flex == 3)?;
+        if k + 1 == self.stack.len() && k >= 1 && self.stack[k].txt && (self.stack[k - 1].sty.flex == 1 || self.stack[k - 1].sty.flex == 3) {
+            return Some(k - 1);
+        }
+        Some(k)
+    }
     fn flush(&mut self) {
         if let Some(b) = self.cur.take() {
             let has = b.spans.iter().any(|s| !s.text.trim().is_empty() || s.input != NO_EL);
@@ -2270,7 +2282,7 @@ impl P {
         };
         // Fon: eng yaqin fonli ajdod (body/html dan taşqari) — butun konteyner bölib bo'yaladi
         // Eng yaqin flex/grid konteyner va uning bevosita bolasi (ustun)
-        let fl = match self.stack.iter().rposition(|o| o.sty.flex == 1 || o.sty.flex == 3) {
+        let fl = match self.flex_k() {
             Some(k) => {
                 let c = &self.stack[k];
                 let (col, fw, grow, rs, fwpx) = match self.stack.get(k + 1) {
@@ -2281,9 +2293,9 @@ impl P {
             }
             None => (0, 0, 0, 0.0, 0, 0, None, 0.0, 1, 0.0),
         };
-        let fopt = self.stack.iter().rfind(|o| o.sty.flex == 1 || o.sty.flex == 3).map(|c| c.sty.fwrap as u8 | (c.sty.aitems.min(3) << 1)).unwrap_or(0);
+        let fopt = self.flex_k().map(|k| &self.stack[k]).map(|c| c.sty.fwrap as u8 | (c.sty.aitems.min(3) << 1)).unwrap_or(0);
         // flex bolasi: order, align-self; grid konteyner: auto-fill eng kiçik eni
-        let fchild = match self.stack.iter().rposition(|o| o.sty.flex == 1 || o.sty.flex == 3) {
+        let fchild = match self.flex_k() {
             Some(k) => {
                 let (o, a, sp) = self.stack.get(k + 1).map(|ch| (ch.sty.ord, ch.sty.aself, ch.sty.gspan)).unwrap_or((0, 0, 0));
                 (o, a, self.stack[k].sty.gmin, sp)
@@ -2291,7 +2303,7 @@ impl P {
             None => (0, 0, 0.0, 0),
         };
         // Quti: flex konteynerdan içkaridagisi (aks holda butun qator bitta qutiga tuşib qoladi)
-        let fk = self.stack.iter().rposition(|o| o.sty.flex == 1 || o.sty.flex == 3).map(|k| k + 1).unwrap_or(0);
+        let fk = self.flex_k().map(|k| k + 1).unwrap_or(0);
         // display: inline-block — eng yaqin flex konteyner içidagi eng taşqi inline-block ajdod
         // (flex bolasining özi — flex elementi, inline-block emas; ichma-ich inline-block — oddiy mazmun)
         let ib = match self.stack.iter().enumerate().skip(if fk > 0 { fk + 1 } else { 1 }).find(|(_, o)| o.sty.ib) {
@@ -2425,7 +2437,14 @@ impl P {
         let classes: Vec<String> = attr(tag, "class").map(|c| c.split_whitespace().map(String::from).collect()).unwrap_or_default();
         let attrs = if self.need.0 { all_attrs(tag) } else { Vec::new() };
         let st = self.style_for(&self.top(), &self.top_vars(), name, &id, &classes, &attrs, attr(tag, "style").as_deref()).0;
+        // "fill" rasm (Next.js <Image fill>): position:absolute; inset:0; width/height:100% —
+        // ota qutini (aspect-ratio yoki balandlik bilan) töla qoplaydi → oqimdagi rasm sifatida
+        let par = self.top();
+        let pct = |v: Option<(f32, bool)>| matches!(v, Some((x, true)) if x >= 99.0);
+        let fill_h = if par.ar > 0.0 { par.cw / par.ar } else if let Some((h, false)) = par.h { h } else { 0.0 };
+        let fill = name == "img" && st.pos == 2 && pct(st.maxw) && pct(st.h) && fill_h >= 1.0 && par.cw >= 1.0;
         let kind = match st.pos {
+            _ if fill => 0,
             2 => 3,
             3 => 4,
             _ => st.float,
@@ -2443,6 +2462,10 @@ impl P {
             blk.rdy += st.ins[0].unwrap_or(-st.ins[2].unwrap_or(0.0));
         }
         blk.clear = st.clear;
+        // <img class="hidden"> — rasmning öz display:none (Tailwind: hidden dark:block)
+        if st.hidden {
+            blk.hidden = true;
+        }
         // flex / grid konteynerning bevosita bolasi bölgan rasm — öz ustuni (yonma-yon turadi)
         if blk.flex != 0 && blk.fcol == blk.flex && blk.okind == 0 {
             self.serial += 1;
@@ -2466,6 +2489,10 @@ impl P {
             }
             blk.fit = st.ofit;
             blk.ifilt = st.filt;
+            if fill {
+                blk.iw = par.cw.clamp(1.0, 8000.0) as u16;
+                blk.ih = fill_h.clamp(1.0, 8000.0) as u16;
+            }
         }
     }
     /// `<iframe srcdoc>` (yoki yuklangan bir xil manbali `src`): ichki hujjat alohida — öz CSS i
@@ -3029,6 +3056,10 @@ impl P {
                 self.doc.color = st.color;
             }
         }
+        // flex / grid konteynerning bevosita bolasi (inline bölsa ham) — alohida flex elementi
+        if self.stack.last().is_some_and(|o| o.sty.flex == 1 || o.sty.flex == 3) && !st.hidden {
+            self.flush();
+        }
         let link = if name == "a" { attr(tag, "href") } else { None };
         self.serial += 1;
         let serial = self.serial;
@@ -3041,7 +3072,7 @@ impl P {
         } else {
             self.kids_mut().push(Sib { tag: String::from(name), id: String::new(), classes: Vec::new(), attrs: Vec::new() });
         }
-        self.stack.push(Open { tag: String::from(name), id, classes, sty: st, el, link, serial, input: NO_EL, rspan, nb, vars, attrs, nth, after, after_t: if self.need.2 { self.next_after_t } else { u32::MAX }, empty: self.need.2 && self.next_empty, kids: Vec::new() });
+        self.stack.push(Open { tag: String::from(name), id, classes, sty: st, el, link, serial, input: NO_EL, rspan, nb, vars, attrs, nth, after, after_t: if self.need.2 { self.next_after_t } else { u32::MAX }, empty: self.need.2 && self.next_empty, kids: Vec::new(), txt: self.next_txt });
     }
     /// `::before` / `::after` (`which`): joriy (steq tepasidagi) element uçun uslub va `content`
     /// hisoblanadi; bor bölsa — sintetik qator içi (yoki display: block / inline-block bölsa — blok)
@@ -3082,7 +3113,7 @@ impl P {
         }
         self.serial += 1;
         let (el, vars, nb) = (self.el(), self.top_vars(), self.doc.blocks.len());
-        self.stack.push(Open { tag: tag.clone(), id: String::new(), classes: Vec::new(), sty: st, el, link: None, serial: self.serial, input: NO_EL, rspan: 1, nb, vars, attrs: Vec::new(), nth: 0, after: u32::MAX, after_t: u32::MAX, empty: false, kids: Vec::new() });
+        self.stack.push(Open { tag: tag.clone(), id: String::new(), classes: Vec::new(), sty: st, el, link: None, serial: self.serial, input: NO_EL, rspan: 1, nb, vars, attrs: Vec::new(), nth: 0, after: u32::MAX, after_t: u32::MAX, empty: false, kids: Vec::new(), txt: false });
         self.bump_counters(&st);
         let text = if text.contains('\u{E000}') { fill_counters(&text, &self.counters) } else { text };
         if !text.is_empty() {
@@ -3488,7 +3519,132 @@ pub fn parse(src: &str) -> Doc {
 
 /// HTML + tashqi CSS (<link> orqali yuklangan) → hujjat.
 pub fn parse_with(src: &str, extra_css: &str) -> Doc {
-    parse_doc(src, extra_css, 0)
+    match react_stream_fixup(src) {
+        Some(fixed) => parse_doc(&fixed, extra_css, 0),
+        None => parse_doc(src, extra_css, 0),
+    }
+}
+
+/// `pos` dagi `<tag` dan boşlangan elementning yopiliş tegi oxiri (içma-iç bir xil
+/// teglar sanaladi; <script>/<style> içi ötkazib yuboriladi).
+fn balanced_end(s: &str, pos: usize, tag: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let (open, close) = (alloc::format!("<{}", tag), alloc::format!("</{}", tag));
+    let mut depth = 0usize;
+    let mut i = pos;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &s[i..];
+        let lower_starts = |p: &str| rest.len() >= p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes());
+        if lower_starts("<script") || lower_starts("<style") {
+            let endtag = if lower_starts("<script") { "</script" } else { "</style" };
+            i += find_ci2(&s[i..], endtag).map(|k| k + endtag.len()).unwrap_or(rest.len());
+            continue;
+        }
+        if lower_starts("<!--") {
+            i += rest.find("-->").map(|k| k + 3).unwrap_or(rest.len());
+            continue;
+        }
+        let after = |n: usize| rest.as_bytes().get(n).map_or(true, |c| !c.is_ascii_alphanumeric() && *c != b'-');
+        if lower_starts(&open) && after(open.len()) {
+            depth += 1;
+        } else if lower_starts(&close) && after(close.len()) {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(i + rest.find('>')? + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_ci2(h: &str, n: &str) -> Option<usize> {
+    let (hb, nb) = (h.as_bytes(), n.as_bytes());
+    if nb.len() > hb.len() {
+        return None;
+    }
+    (0..=hb.len() - nb.len()).find(|&i| hb[i..i + nb.len()].eq_ignore_ascii_case(nb))
+}
+
+/// React (Next.js) oqimli SSR: Suspense zaxirasi (`<!--$?--><template id="B:n">…<!--/$-->`)
+/// keyinroq kelgan `<div hidden id="S:n">` tarkibi bilan `$RC("B:n","S:n")` skripti orqali
+/// almaştiriladi. Skript izoh tugunlari bilan işlaydi — biz uni manbada bajaramiz
+/// (brauzer natijasi bilan bir xil). Juftlik bölmasa — None.
+pub fn react_stream_fixup(src: &str) -> Option<String> {
+    if !src.contains("$RC(\"") {
+        return None;
+    }
+    // juftlar: $RC("B:0","S:0")
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut rest = src;
+    while let Some(k) = rest.find("$RC(\"") {
+        rest = &rest[k + 5..];
+        let Some(e1) = rest.find('"') else { break };
+        let a = &rest[..e1];
+        let r2 = &rest[e1..];
+        if let Some(r2) = r2.strip_prefix("\",\"") {
+            if let Some(e2) = r2.find('"') {
+                let b = &r2[..e2];
+                if !a.is_empty() && !b.is_empty() && a.len() < 32 && b.len() < 32 && !a.contains('<') {
+                    pairs.push((String::from(a), String::from(b)));
+                }
+            }
+        }
+        if pairs.len() > 500 {
+            break;
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut out = String::from(src);
+    let mut done = 0;
+    for (a, b) in &pairs {
+        // segment: <div hidden id="S:n"> … </div>
+        let sd = alloc::format!("<div hidden id=\"{}\"", b);
+        let Some(s0) = out.find(&sd) else { continue };
+        let Some(s1) = balanced_end(&out, s0, "div") else { continue };
+        let open_end = s0 + out[s0..].find('>').unwrap_or(0) + 1;
+        let close_start = s1 - out[..s1].rfind("</").map(|k| s1 - k).unwrap_or(0);
+        let inner = String::from(&out[open_end..close_start.max(open_end)]);
+        // zaxira: <template id="B:n"></template> … <!--/$--> (içma-iç <!--$…--> sanaladi)
+        let td = alloc::format!("<template id=\"{}\"", a);
+        let Some(t0) = out.find(&td) else { continue };
+        if t0 > s0 {
+            continue;
+        }
+        let Some(t_end) = out[t0..].find("</template>").map(|k| t0 + k + 11) else { continue };
+        let mut depth = 0usize;
+        let mut j = t_end;
+        let mut f_end = None;
+        while let Some(k) = out[j..].find("<!--") {
+            let at = j + k;
+            let c = &out[at + 4..];
+            if c.starts_with("/$") || c.starts_with("/&") {
+                if depth == 0 {
+                    f_end = out[at..].find("-->").map(|e| at + e + 3);
+                    break;
+                }
+                depth -= 1;
+            } else if c.starts_with('$') || c.starts_with('&') {
+                depth += 1;
+            }
+            j = at + 4;
+        }
+        let Some(f_end) = f_end else { continue };
+        if f_end > s0 {
+            continue;
+        }
+        // avval keyingi qismni (segment) olib taşlaymiz, keyin zaxirani almaştiramiz
+        out.replace_range(s0..s1, "");
+        out.replace_range(t0..f_end, &inner);
+        done += 1;
+    }
+    if done == 0 { None } else { Some(out) }
 }
 
 fn parse_doc(src: &str, extra_css: &str, depth: u8) -> Doc {
@@ -3526,7 +3682,7 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
     let rules: Vec<Rule> = rules.to_vec();
     let dynb = rules.iter().any(|r| r.sel.iter().any(|ch| ch.last().is_some_and(|c| c.hover || c.focus != 0))) || css::has_pseudo_kind(&rules, 1);
     let pe_more = (css::has_pe(&rules, css::PE_FIRST_LETTER) as u8) | ((css::has_pe(&rules, css::PE_MARKER) as u8) << 1) | ((css::has_pe(&rules, css::PE_PLACEHOLDER) as u8) << 2) | ((css::has_pe(&rules, css::PE_FIRST_LINE) as u8) << 3);
-    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, pse: false, sibs: None };
+    let mut p = P { counters: BTreeMap::new(), dynb, pe_more, fl_pend: None, fline_pend: None, next_marker: None, doc: Doc::empty(), rules, stack: Vec::new(), cur: None, pre: 0, lists: Vec::new(), in_title: false, serial: 0, form: NO_EL, dets: Vec::new(), tborder: Vec::new(), bdo_rtl: Vec::new(), tgrid: Vec::new(), rs_new: false, media: None, media_tag: String::new(), media_el: NO_EL, pic_src: String::new(), depth, need: (false, false, false), root_kids: Vec::new(), next_after: u32::MAX, next_after_t: u32::MAX, next_empty: false, next_txt: false, pse: false, sibs: None };
     p.need = css::needs(&p.rules);
     p.pse = css::has_pseudo(&p.rules);
     // content: attr(…) — element atributlari saqlanişi kerak
@@ -3589,6 +3745,9 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
                     None => count_after(src, i, &name, void),
                 };
                 p.next_empty = !void && src[i..].strip_prefix("</").is_some_and(|r| r.len() >= name.len() && r.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes()));
+            }
+            if !closing {
+                p.next_txt = !VOID.contains(&name.as_str()) && !t.ends_with('/') && src[i..].find('<').is_some_and(|k| src[i + k..].starts_with("</"));
             }
             // <iframe srcdoc="…">: qiymat ajratiladi, qolgan atributlar odatdagiday öqiladi
             let (t_own, srcdoc) = if !closing && name == "iframe" { split_srcdoc(t) } else { (String::new(), None) };
@@ -5184,5 +5343,60 @@ pub fn self_test_robust() -> Result<usize, String> {
     if !errs.is_empty() {
         return Err(errs.join("\n"));
     }
+    Ok(n)
+}
+
+/// Tailwind / Next.js saytlari: escape'li klasslar, ota display:none, inline flex elementlari,
+/// matnli içma-iç flex, `border:0 solid`, sr-only, text-decoration:inherit, oqimli SSR ($RC).
+pub fn self_test_tailwind() -> Result<usize, &'static str> {
+    let mut n = 0;
+    let vis = |d: &Doc, t: &str| d.blocks.iter().any(|b| !b.hidden && b.spans.iter().any(|s| s.text.contains(t)));
+    // escape'li tanlagiç: .md\:flex, .w-1\/2, .px-\[15px\]
+    let d = parse("<style>.hidden{display:none}.lg\\:block{display:block}.w-1\\/2{color:#ff0000}.px-\\[3px\\]{color:#00ff00}</style><p class=\"w-1/2\">A</p><p class=\"px-[3px]\">B</p><div class=\"hidden lg:block\"><p>C</p></div>");
+    let col = |t: &str| d.blocks.iter().find(|b| b.spans.iter().any(|s| s.text.contains(t))).and_then(|b| b.color.or(b.spans.first().and_then(|s| s.color)));
+    if col("A") != Some(0xff0000) || col("B") != Some(0x00ff00) {
+        return Err("tailwind: escape'li klass tanlagiçi");
+    }
+    if !vis(&d, "C") {
+        return Err("tailwind: .lg\\:block ustun kelmadi");
+    }
+    n += 3;
+    // display:none ota içida display:flex bola ham yaşirin
+    let d = parse("<style>.h{display:none}.f{display:flex}</style><div class=h><div class=f><p>X</p></div></div><p>Y</p>");
+    if vis(&d, "X") || !vis(&d, "Y") {
+        return Err("tailwind: display:none ota içidagi flex bola körindi");
+    }
+    // <img class="hidden">
+    let d = parse("<style>.hidden{display:none}</style><img class=hidden src=a.png><img src=b.png>");
+    if d.blocks.iter().filter(|b| b.kind == Kind::Img && !b.hidden).count() != 1 {
+        return Err("tailwind: img display:none");
+    }
+    n += 2;
+    // flex konteynerning inline bolalari — alohida ustunlar; matnli flex bola — tashqi qator ustuni
+    let d = parse("<style>.f{display:flex}</style><div class=f><a href=1>P</a><a href=2>Q</a></div><div class=f><a class=f href=3>R</a><a class=f href=4>S</a></div>");
+    let blk = |t: &str| d.blocks.iter().find(|b| b.spans.iter().any(|s| s.text == t));
+    match (blk("P"), blk("Q"), blk("R"), blk("S")) {
+        (Some(p), Some(q), Some(r), Some(s)) if p.flex == q.flex && p.fcol != q.fcol && r.flex == s.flex && r.fcol != s.fcol => n += 2,
+        _ => return Err("tailwind: flex elementlari bitta ustunga tuşdi"),
+    }
+    // border:0 solid — çegara yöq; sr-only — yaşirin; a{text-decoration:inherit}
+    let d = parse("<style>*{border:0 solid}.s{clip-path:inset(50%);position:absolute;width:1px;height:1px}a{text-decoration:inherit}</style><div style=\"background:#eeeeee\"><p>Z</p></div><span class=s>SR</span><p><a href=x>L</a></p>");
+    if d.blocks.iter().any(|b| b.bw > 0.0) {
+        return Err("tailwind: border:0 solid çegara çizdi");
+    }
+    if vis(&d, "SR") {
+        return Err("tailwind: sr-only körindi");
+    }
+    if d.blocks.iter().flat_map(|b| b.spans.iter()).any(|s| s.text == "L" && s.underline) {
+        return Err("tailwind: text-decoration:inherit");
+    }
+    n += 3;
+    // React oqimli SSR: zaxira skelet $RC bilan haqiqiy tarkibga almaşadi
+    let src = "<main><!--$?--><template id=\"B:0\"></template><p>Yuklanmoqda</p><!--/$--></main><footer>F</footer><div hidden id=\"S:0\"><p>Yangilik</p></div><script>$RC(\"B:0\",\"S:0\")</script>";
+    let fixed = react_stream_fixup(src).ok_or("tailwind: $RC juftligi topilmadi")?;
+    if fixed.contains("Yuklanmoqda") || fixed.find("Yangilik").zip(fixed.find("<footer")).is_none_or(|(a, b)| a > b) {
+        return Err("tailwind: $RC almaştiriş");
+    }
+    n += 1;
     Ok(n)
 }

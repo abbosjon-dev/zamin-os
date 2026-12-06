@@ -852,6 +852,10 @@ fn self_tests() {
         Ok(n) => println!("  [ok] Ichma-ich konteynerlar: ota foni, çegarasi va padding'i bolalarni o'rab oladi ({} sinov)", n),
         Err(e) => panic!("ichma-ich konteyner tekşiruvi yiqildi: {}", e),
     }
+    match html::self_test_tailwind() {
+        Ok(n) => println!("  [ok] Tailwind/Next.js: escape'li klasslar, display:none merosi, flex elementlari, border:0 solid, sr-only, oqimli SSR ($RC) ({} sinov)", n),
+        Err(e) => panic!("Tailwind tekşiruvi yiqildi: {}", e),
+    }
     match html::self_test_av() {
         Ok(n) => println!("  [ok] <audio>/<video>: WAV ijro havolasi (virtio-sound) va video poster ({} sinov)", n),
         Err(e) => panic!("audio/video tekşiruvi yiqildi: {}", e),

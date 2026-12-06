@@ -15086,7 +15086,7 @@ fn draw_browser(win: &Window) {
                 }
                 _ => fill_rect(x, ly, tw, th, c),
             };
-            if it.underline || it.fx & FX_UNDER != 0 || (it.link.is_some() && !it.button) {
+            if it.underline || it.fx & FX_UNDER != 0 {
                 dline(y + px + 1, if it.deco & crate::css::TD_COL != 0 { dc } else { lc });
             }
             if it.deco & crate::css::TD_OVER != 0 {

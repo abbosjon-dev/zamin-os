@@ -1500,10 +1500,58 @@ fn strip_comments(s: &str) -> String {
 
 /// CSS nomi (identifikator) oxiri: harf, raqam, '-', '_' va ASCII bölmagan belgilar.
 fn ident_end(b: &[u8], mut i: usize) -> usize {
-    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-' || b[i] == b'_' || b[i] >= 0x80) {
-        i += 1;
+    while i < b.len() {
+        if b[i].is_ascii_alphanumeric() || b[i] == b'-' || b[i] == b'_' || b[i] >= 0x80 {
+            i += 1;
+        } else if b[i] == b'\\' && i + 1 < b.len() {
+            // escape: \: \/ \[ \. (Tailwind) yoki \31 (hex + ixtiyoriy böşliq)
+            i += 1;
+            if b[i].is_ascii_hexdigit() {
+                let st = i;
+                while i < b.len() && i - st < 6 && b[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+                if i < b.len() && b[i] == b' ' {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        } else {
+            break;
+        }
     }
     i
+}
+
+/// CSS identifikatoridagi escape'larni yeçadi: "lg\:flex" → "lg:flex", "\31 0" → "10".
+fn css_unescape(s: &str) -> String {
+    if !s.contains('\\') {
+        return String::from(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut hex = String::new();
+        while hex.len() < 6 && it.peek().map_or(false, |x| x.is_ascii_hexdigit()) {
+            hex.push(it.next().unwrap_or('0'));
+        }
+        if hex.is_empty() {
+            if let Some(n) = it.next() {
+                out.push(n);
+            }
+        } else {
+            out.push(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'));
+            if it.peek() == Some(&' ') {
+                it.next();
+            }
+        }
+    }
+    out
 }
 
 /// `open` dagi '(' yoki '[' ning juftini topadi (qötirnoq içi hisobga olinmaydi).
@@ -1518,6 +1566,8 @@ fn sel_close(b: &[u8], open: usize) -> Option<usize> {
             } else if ch == q {
                 q = 0;
             }
+        } else if ch == b'\\' {
+            i += 1;
         } else if ch == b'"' || ch == b'\'' {
             q = ch;
         } else if ch == o {
@@ -1540,6 +1590,10 @@ fn split_sel(s: &str, sep: u8) -> Vec<&str> {
     let (mut st, mut i) = (0usize, 0usize);
     while i < b.len() {
         match b[i] {
+            b'\\' => {
+                i += 2;
+                continue;
+            }
             b'(' | b'[' => {
                 i = sel_close(b, i).map(|e| e + 1).unwrap_or(b.len());
                 continue;
@@ -1596,7 +1650,8 @@ fn split_chain(s: &str) -> Option<Vec<(&str, u8)>> {
         while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'>' | b'+' | b'~') {
             match b[i] {
                 b'(' | b'[' => i = sel_close(b, i)? + 1,
-                b'"' | b'\'' | b'\\' | b'{' | b'}' => return None,
+                b'\\' => i = (i + 2).min(b.len()),
+                b'"' | b'\'' | b'{' | b'}' => return None,
                 _ => i += 1,
             }
         }
@@ -1716,7 +1771,7 @@ fn parse_compound(s: &str, depth: u8) -> Option<Compound> {
         if e == *i {
             return None;
         }
-        let r = String::from(&s[*i..e]);
+        let r = css_unescape(&s[*i..e]);
         *i = e;
         Some(r)
     };
@@ -3500,6 +3555,15 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 s.shadow = Some(sh);
             }
         }
+        "clip" => {
+            // eski "visually-hidden": clip: rect(0 0 0 0) / rect(1px, 1px, 1px, 1px)
+            if let Some(r) = low.trim().strip_prefix("rect(") {
+                let v: Vec<f32> = r.trim_end_matches(')').split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()).filter_map(|x| length(x, s.size)).collect();
+                if v.len() == 4 && v.iter().all(|x| *x <= 1.0) {
+                    s.hidden = true;
+                }
+            }
+        }
         "clip-path" => {
             // circle()/ellipse() — doira (radius 50%); inset(… round R) — burçak radiusi
             let t = low.trim();
@@ -3508,6 +3572,9 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 if s.pad == 0.0 {
                     s.pad = -0.0; // fonli quti eng kiçik ichki çekinişsiz — doira tekis qoladi
                 }
+            } else if t.strip_prefix("inset(").is_some_and(|x| x.trim_end_matches(')').split_whitespace().next().is_some_and(|v| v.strip_suffix('%').and_then(parse_f).is_some_and(|p| p >= 50.0))) {
+                // inset(50%) — butunlay qirqilgan (Tailwind sr-only): körinmaydi, joy olmaydi
+                s.hidden = true;
             } else if let Some(r) = t.strip_prefix("inset(").and_then(|x| x.split("round").nth(1)) {
                 if let Some(v) = radius_val(r.trim().trim_end_matches(')').split_whitespace().next().unwrap_or(""), s.size) {
                     s.radius = [v; 4];
@@ -3549,17 +3616,25 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
             if low == "none" || low == "0" {
                 s.bw = 0.0;
             } else {
+                // qalinlik aniq berilsa ("0 solid" — Tailwind preflight) — u ustun;
+                // faqat uslub berilsa — 1px
+                let (mut wid, mut sty) = (None, false);
                 for t in low.split_whitespace() {
                     if let Some(c) = parse_color(t) {
                         s.bc = Some(c);
                     } else if let Some(w) = length(t, s.size) {
-                        s.bw = w.clamp(0.0, 12.0);
+                        wid = Some(w.clamp(0.0, 12.0));
                     } else if t == "solid" || t == "dashed" || t == "dotted" || t == "double" {
-                        if s.bw == 0.0 {
-                            s.bw = 1.0;
-                        }
+                        sty = true;
+                    } else if t == "none" || t == "hidden" {
+                        wid = Some(0.0);
                     }
                 }
+                s.bw = match wid {
+                    Some(w) => w,
+                    None if sty => 1.0,
+                    None => s.bw,
+                };
                 if s.bw > 0.0 && s.bc.is_none() {
                     s.bc = Some(0x808080);
                 }
@@ -4433,6 +4508,26 @@ fn cascade_in(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancestors:
             content = if v.contains("var(") { subst_var(v, &vars, 0) } else { Some(String::from(v)) };
             continue;
         }
+        if v.trim().eq_ignore_ascii_case("inherit") {
+            // "inherit": otaning qiymati (preflight: a{color:inherit;text-decoration:inherit})
+            match k {
+                "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" => {
+                    s.underline = Some(parent.underline.unwrap_or(false));
+                    s.strike = parent.strike;
+                    s.tdeco = parent.tdeco;
+                }
+                "color" => s.color = parent.color,
+                "font-weight" => s.bold = parent.bold,
+                "font-style" => s.italic = parent.italic,
+                "font-size" => s.size = parent.size,
+                "font-family" => {
+                    s.mono = parent.mono;
+                    s.fams = parent.fams;
+                }
+                _ => {}
+            }
+            continue;
+        }
         if v.contains("var(") || v.contains("VAR(") {
             if let Some(x) = subst_var(v, &vars, 0) {
                 apply(&mut s, k, &x, parent.size);
@@ -4472,6 +4567,8 @@ fn cascade_in(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancestors:
         None => base,
     };
     s.cw = (w - 2.0 * (s.pad + s.bw)).max(1.0);
+    // display:none ota içidagi bolalar (öz display:flex/block bölsa ham) körinmaydi
+    s.hidden |= parent.hidden;
     // ::first-letter / ::marker / ::placeholder: qoida topildi — content bölmasa ham belgi ("\0")
     let content = if pe >= PE_FIRST_LETTER { Some(content.unwrap_or_else(|| String::from("\0"))) } else { content };
     (s, vars, content)
