@@ -11245,7 +11245,11 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         }
         let css = if imported.is_empty() { css } else { imported + &css };
         crate::println!("[veb ] CSS {} KB, {} ms", css.len() / 1024, crate::timer::uptime_ms() - t0);
-        let doc = crate::html::parse_with(&text, &css);
+        let mut doc = crate::html::parse_with(&text, &css);
+        // Tarmoq sahifasi fon bermasa — brauzer standarti: oq kanvas (ichki sahifalar — tema rangi)
+        if doc.bg.is_none() {
+            doc.bg = Some(0xffffff);
+        }
         crate::println!("[veb ] tahlil: {} blok, {} element, {} ms", doc.blocks.len(), doc.elems.len(), crate::timer::uptime_ms() - t0);
         // Skriptlar (tartib saqlanadi)
         for s in doc.scripts.iter().take(12) {
@@ -11646,7 +11650,10 @@ fn web_media(win: &mut Window) -> bool {
     if web.doc.media_on.is_empty() || crate::css::media_state(&web.doc.rules) == web.doc.media_on {
         return false;
     }
-    let doc = crate::html::parse_with(&web.doc.src, &web.doc.extra_css);
+    let mut doc = crate::html::parse_with(&web.doc.src, &web.doc.extra_css);
+    if doc.bg.is_none() && web.url.starts_with("http") {
+        doc.bg = Some(0xffffff);
+    }
     let (scroll, status, refresh, focus) = (web.scroll, web.status.clone(), web.refresh.clone(), web.focus);
     let res = WebRes { doc, url: web.url.clone(), status: String::new(), images: core::mem::take(&mut web.images), scripts: core::mem::take(&mut web.scripts), raw: None, videos: Vec::new(), pending: Vec::new() };
     apply_web_ex(web, res, true);
@@ -13337,14 +13344,20 @@ fn ellipsize(items: &mut Vec<WItem>, a: usize, e: usize, xr: usize) {
 
 /// Ölçaş keşi: (birinçi blok, blok soni, oxirgi blok, en, skip) → (kontent öng çeti, bezak bilan öng çet).
 /// Ichma-ich flex / float / jadval ölçovlari har darajada qayta maketlanmasin (aks holda eksponensial).
-static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
+static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 
 static LAY_T0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 const LAY_BUDGET_MS: u64 = 1500;
 
 /// Bloklarni ölçov uçun (0, 0) da sinab maketlaydi: (items_right, bezaklar bilan öng çet).
 fn lay_measure(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc: &[(u32, usize, usize, usize)]) -> (usize, usize) {
-    let (Some(f), Some(l)) = (refs.first(), refs.last()) else { return (0, 0) };
+    let (ir, dr, _) = lay_measure3(web, refs, w, skip, anc);
+    (ir, dr)
+}
+
+/// lay_measure + tekislaşdan mustaqil mazmun eni (eng öng − eng çap element).
+fn lay_measure3(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc: &[(u32, usize, usize, usize)]) -> (usize, usize, usize) {
+    let (Some(f), Some(l)) = (refs.first(), refs.last()) else { return (0, 0, 0) };
     // nusxa bloklar (float / position) manzili qayta işlatilişi mumkin — element raqamlari ham kalitda
     let key = (*f as *const crate::html::Block as usize, refs.len(), *l as *const crate::html::Block as usize, w, skip, ((f.el as u32) << 16) | l.el as u32);
     if let Some(r) = LAY_MEMO.lock().get(&key) {
@@ -13352,17 +13365,18 @@ fn lay_measure(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc
     }
     // Vaqt byudjeti: juda murakkab sahifada (ichma-ich jadvallar) ölçovlar taxminiy — maket albatta tugaydi
     if crate::timer::uptime_ms().saturating_sub(LAY_T0.load(Ordering::Relaxed)) > LAY_BUDGET_MS {
-        return (w, w);
+        return (w, w, w);
     }
     let (mut ti, mut td, mut ta): (Vec<WItem>, Vec<Deco>, Vec<(u32, usize, usize, usize)>) = (Vec::new(), Vec::new(), anc.to_vec());
     lay(web, refs, 0, w, 0, skip, &mut ti, &mut td, &mut ta);
     let ir = items_right(&ti);
     let dr = td.iter().filter(|d| d.h > 0 || d.fill.is_some()).map(|d| d.x + d.w).fold(ir, usize::max);
+    let iw = ti.iter().map(|i| i.x + i.w).max().unwrap_or(0).saturating_sub(ti.iter().map(|i| i.x).min().unwrap_or(0));
     let mut m = LAY_MEMO.lock();
     if m.len() < 20_000 {
-        m.insert(key, (ir, dr));
+        m.insert(key, (ir, dr, iw));
     }
-    (ir, dr)
+    (ir, dr, iw)
 }
 
 /// Bloklar ro'yxatini (x, kenglik) sohaga joylaydi; `skip` — joriy ustun içidagi flex (qayta guruhlamaslik uçun).
@@ -13660,15 +13674,30 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             y += row_gap;
             // flex-wrap: wrap — bolalar öz (belgilangan yoki tabiiy) kengligida, sig'maganlari keyingi qatorga
             let wrap = b.fopt & 1 != 0 && b.fmode == 1;
-            let natural: Vec<usize> = if wrap {
+            // Qator (flex / jadval): ösmaydigan va eni berilmagan elementlar mazmun enida
+            // (jadval qatorlari — hozirça teng: ustunlar butun jadval bö'yiça mos kelişi kerak)
+            let content_sized = !wrap && b.fmode == 1 && !b.ftab && cols.iter().any(|c| c.1[0].fw.is_none() && c.1[0].fgrow <= 0.0);
+            let natural: Vec<usize> = if wrap || content_sized {
                 cols.iter()
                     .map(|c| match c.1[0].fw {
                         Some((v, true)) => pcw(full, v, c.1[0].fwpx).min(full),
                         Some((v, false)) => lpx(v).min(full),
                         None => {
-                            let (ir, dr) = lay_measure(web, &c.1, full, b.flex, anc);
+                            let (ir, dr, iw) = lay_measure3(web, &c.1, full, b.flex, anc);
                             // flex: 1 (asos 0) — faqat mazmun eni; boşqalari quti foni bilan
-                            let r = if c.1[0].fgrow > 0.0 { ir } else { dr };
+                            // qator (wrap'siz): blok qutisi töla enga çöziladi — mazmun eni (ir)
+                            let r = if content_sized && !wrap {
+                                // öngga / markazga tekislangan mazmun (td align=right, <center>) —
+                                // çap siljiş ölçovga kirmasin: mazmun eni + katak çekinişlari
+                                let b0 = c.1[0];
+                                let ins = 2 * lpx(b0.pad.max(0.0) + b0.bw);
+                                if b0.align != 0 {
+                                    iw + ins
+                                } else {
+                                    let ir = if ir + 1 >= full { iw + ins } else { ir };
+                                    if dr + 1 >= full { ir } else { dr.max(ir) }
+                                }
+                            } else if c.1[0].fgrow > 0.0 { ir } else { dr };
                             r.clamp(u * 2, full)
                         }
                     })
@@ -13764,7 +13793,27 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 let grows: Vec<f32> = row.iter().zip(fixed.iter()).map(|(c, f)| if f.is_some() { 0.0 } else if c.1[0].fgrow > 0.0 { c.1[0].fgrow } else { 1.0 }).collect();
                 let gsum: f32 = grows.iter().sum::<f32>().max(0.001);
                 let rest = avail.saturating_sub(used);
-                let widths: Vec<usize> = fixed.iter().zip(grows.iter()).map(|(f, g)| f.unwrap_or((rest as f32 * g / gsum) as usize).max(u * 2)).collect();
+                let mut widths: Vec<usize> = fixed.iter().zip(grows.iter()).map(|(f, g)| f.unwrap_or((rest as f32 * g / gsum) as usize).max(u * 2)).collect();
+                if content_sized && !gspan {
+                    // CSS flex: flex-grow:0 va eni berilmagan elementlar tabiiy enida (sig'masa —
+                    // mutanosib qisqaradi), qolgan joy ösuvçilarga; ortgani justify-content böyiça
+                    let nat = |k: usize| natural[rr.start + k].max(u * 2);
+                    let free: Vec<usize> = (0..n).filter(|&k| fixed[k].is_none()).collect();
+                    let growers: Vec<usize> = free.iter().copied().filter(|&k| row[k].1[0].fgrow > 0.0).collect();
+                    let statics: Vec<usize> = free.iter().copied().filter(|&k| row[k].1[0].fgrow <= 0.0).collect();
+                    let nsum: usize = statics.iter().map(|&k| nat(k)).sum();
+                    {
+                        let scale = if nsum > rest && nsum > 0 { rest as f32 / nsum as f32 } else { 1.0 };
+                        for &k in &statics {
+                            widths[k] = ((nat(k) as f32 * scale) as usize).max(u * 2);
+                        }
+                        let left = rest.saturating_sub(statics.iter().map(|&k| widths[k]).sum());
+                        let gs: f32 = growers.iter().map(|&k| row[k].1[0].fgrow).sum::<f32>().max(0.001);
+                        for &k in &growers {
+                            widths[k] = ((left as f32 * row[k].1[0].fgrow / gs) as usize).max(u * 2);
+                        }
+                    }
+                }
                 let widths: Vec<usize> = if gspan {
                     let slot = full.saturating_sub(gap * (gcols - 1)) / gcols;
                     row.iter().map(|c| {
