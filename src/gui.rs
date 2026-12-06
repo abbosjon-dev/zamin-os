@@ -12658,6 +12658,7 @@ fn web_layout(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
     let t0 = crate::timer::uptime_ms();
     LAY_MEMO.lock().clear();
     TAB_MEMO.lock().clear();
+    SHRINK_GUARD.lock().clear();
     LAY_T0.store(t0, Ordering::Relaxed);
     let r = web_layout_in(web, width);
     LAY_MEMO.lock().clear();
@@ -13355,6 +13356,8 @@ fn ellipsize(items: &mut Vec<WItem>, a: usize, e: usize, xr: usize) {
 
 /// Ölçaş keşi: (birinçi blok, blok soni, oxirgi blok, en, skip) → (kontent öng çeti, bezak bilan öng çet).
 /// Ichma-ich flex / float / jadval ölçovlari har darajada qayta maketlanmasin (aks holda eksponensial).
+/// inline-flex qutilari ölçanayotgan paytda (qayta ölçov rekursiyasiga qarşi)
+static SHRINK_GUARD: crate::sync::SpinLock<Vec<u32>> = crate::sync::SpinLock::new(Vec::new());
 /// Jadval ustunlari keşi: (jadval seriyasi, eni) → ustun kengliklari
 static TAB_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(u32, usize), Vec<usize>>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
@@ -13612,10 +13615,33 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             let (px, pw) = open_box.last().map(|o| (o.3, o.4)).unwrap_or((page_pad, full));
             // flex ustunining özi bölgan quti: eni ustun kengligida allaqaçon hisoblangan
             let own = if c.ser == b.fcol && b.fmode == 1 && b.fw.is_some() { None } else { c.maxw };
+            // max-width faqat çegara: inline-flex qutisi uçun mazmun eni ölçanadi, keyin çegaralanadi
+            let cap = own.filter(|_| c.bx.mwcap && c.bx.shrink).map(|o| match o {
+                (v, true) => pcw(pw, v, c.wpx).min(pw),
+                (v, false) => lpx(v).min(pw),
+            });
+            let own = if cap.is_some() { None } else { own };
             let cw = match own {
                 Some((v, true)) => pcw(pw, v, c.wpx).min(pw),
                 Some((v, false)) => lpx(v).min(pw),
-                None => pw,
+                // inline-flex / inline-grid: quti mazmun enida (o'z bloklari ölçanadi; içki ölçovda
+                // şu quti qayta ölçanmasin — SHRINK_GUARD)
+                None if c.bx.shrink && !SHRINK_GUARD.lock().contains(&c.ser) => {
+                    let mut k = bi;
+                    while k < vis.len() && (vis[k].fchain.iter().any(|x| x.ser == c.ser) || vis[k].chain().iter().any(|x| x.ser == c.ser)) {
+                        k += 1;
+                    }
+                    let ins = 2 * (lpx(c.pad.max(0.0)) + if c.bw > 0.0 { lpx(c.bw).max(1) } else { 0 });
+                    SHRINK_GUARD.lock().push(c.ser);
+                    // markazlangan mazmun (justify-content: center) — çap çet emas, mazmun kengligi (iw)
+                    let (ir, _, iw) = lay_measure3(web, &vis[bi..k.max(bi + 1)], pw, skip, anc);
+                    SHRINK_GUARD.lock().retain(|s| *s != c.ser);
+                    (if iw > 0 { iw + ins + 1 } else { ir + ins / 2 + 1 }).min(pw).min(cap.unwrap_or(pw))
+                }
+                // ölçanayotgan inline-flex qutisining özi — töla enda (aks holda öz qutisi
+                // "mazmun" sifatida ölçovga tuşadi)
+                None if cap.is_some() && SHRINK_GUARD.lock().contains(&c.ser) => pw,
+                None => cap.unwrap_or(pw),
             }
             // inline-block qutisi: eni — ustun eni (tor nişonlar kengaytirilmaydi)
             // flex elementi (eni flex maketida aniqlangan) va CSS'da aniq eni berilgan quti
@@ -13654,7 +13680,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 }
                 Some((i as u16, g))
             });
-            deco.push(Deco { x: cx, y, w: cw, h: 0, fill: c.bg, radius: c.radius.map(|r| if r < 0.0 { r } else { r * k }), bw: bwp, bc: c.bc.unwrap_or(0x808080), grad: c.grad, shadow, clip: None, alpha: if c.bx.bga > 0 && c.grad.is_none() { (c.op as u32 * c.bx.bga as u32 / 255).max(1) as u8 } else { c.op }, z: 0, ser: c.ser, rot: 0.0, bside: c.bside, bgimg, bsty: c.bx.bsty, ol: c.bx.ol.filter(|o| o.0 > 0.0).map(|o| (spx(o.2) as i32, lpx(o.0).max(1), o.1, o.3)), bdf: lpx(c.bx.bdf).min(60) as u8, blend: c.bx.blend, kx: 0.0, ky: 0.0, pd: 0.0, rx: 0.0, ry: 0.0 });
+            deco.push(Deco { x: cx, y, w: cw, h: 0, fill: c.bg, radius: c.radius.map(|r| if r < 0.0 { r } else { r * k }), bw: if c.bx.btrans { 0 } else { bwp }, bc: c.bc.unwrap_or(0x808080), grad: c.grad, shadow, clip: None, alpha: if c.bx.bga > 0 && c.grad.is_none() { (c.op as u32 * c.bx.bga as u32 / 255).max(1) as u8 } else { c.op }, z: 0, ser: c.ser, rot: 0.0, bside: c.bside, bgimg, bsty: c.bx.bsty, ol: c.bx.ol.filter(|o| o.0 > 0.0).map(|o| (spx(o.2) as i32, lpx(o.0).max(1), o.1, o.3)), bdf: lpx(c.bx.bdf).min(60) as u8, blend: c.bx.blend, kx: 0.0, ky: 0.0, pd: 0.0, rx: 0.0, ry: 0.0 });
             if c.dx != 0.0 || c.dy != 0.0 {
                 box_shifts.push((deco.len() - 1, spx(c.dx), spx(c.dy)));
             }

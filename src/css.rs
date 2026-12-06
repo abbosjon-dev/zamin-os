@@ -178,6 +178,8 @@ pub struct BoxX {
     pub blend: u8,         // mix-blend-mode: BL_*
     pub pchild: f32,       // perspective xossasi: bolalarning 3D burilişlari uçun (px)
     pub mwcap: bool,       // maxw faqat max-width dan (çegara, aniq en emas)
+    pub shrink: bool,      // display: inline-flex / inline-grid — quti mazmun enida
+    pub btrans: bool,      // border-color: transparent — çegara joyi bor, çizilmaydi
     pub clipt: bool,       // background-clip: text
     pub bga: u8,           // fon rangi alfasi (0 — şaffof emas): rgba() / #rrggbbaa
 }
@@ -192,7 +194,7 @@ pub const BL_DIFFERENCE: u8 = 6;
 pub const BL_EXCLUSION: u8 = 7;
 
 impl BoxX {
-    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0, mwcap: false };
+    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0, mwcap: false, shrink: false, btrans: false };
 }
 
 /// background-image: url(...) — manzil xeşi, ölçam (0 — auto, 1 — cover, 2 — contain, 3 — eni px),
@@ -3203,6 +3205,7 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 _ => s.block,
             };
             s.ib = matches!(low.as_str(), "inline-block" | "inline-table" | "inline-flow-root" | "-webkit-inline-box");
+            s.bx.shrink = matches!(low.as_str(), "inline-flex" | "inline-grid");
         }
         "visibility" => {
             if matches!(low.as_str(), "hidden" | "collapse") {
@@ -3622,8 +3625,11 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
                 // qalinlik aniq berilsa ("0 solid" — Tailwind preflight) — u ustun;
                 // faqat uslub berilsa — 1px
                 let (mut wid, mut sty) = (None, false);
+                s.bx.btrans = false;
                 for t in low.split_whitespace() {
-                    if let Some(c) = parse_color(t) {
+                    if t == "transparent" {
+                        s.bx.btrans = true;
+                    } else if let Some(c) = parse_color(t) {
                         s.bc = Some(c);
                     } else if let Some(w) = length(t, s.size) {
                         wid = Some(w.clamp(0.0, 12.0));
@@ -3644,7 +3650,16 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
             }
         }
         "border-width" => s.bw = length(&low, s.size).unwrap_or(1.0).clamp(0.0, 12.0),
-        "border-color" => s.bc = parse_color(val),
+        "border-color" => {
+            // transparent (yoki alfa 0) — çegara eni saqlanadi, çiziq körinmaydi
+            let first = low.split_whitespace().next().unwrap_or("");
+            if first == "transparent" || parse_color_a(first).is_some_and(|c| c.1 == 0) {
+                s.bx.btrans = true;
+            } else if let Some(c) = parse_color(val) {
+                s.bc = Some(c);
+                s.bx.btrans = false;
+            }
+        }
         "border-radius" => {
             // 1–4 qiymat (TL TR BR BL tartibida, CSS kabi); "/" dan keyingi (elliptik
             // vertikal) qism e'tiborga olinmaydi — burçaklar doiraviy çiziladi
