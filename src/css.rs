@@ -205,7 +205,7 @@ fn grid_track(t: &str, size: f32) -> f32 {
     if let Some(inner) = t.strip_prefix("minmax(").and_then(|x| x.strip_suffix(')')) {
         let (a, b) = inner.split_once(',').unwrap_or((inner, inner));
         let bt = grid_track(b, size);
-        return if bt < 0.0 { bt } else { let at = grid_track(a, size); if at > 0.0 { at } else { bt } };
+        return if bt < 0.0 && bt > -400.0 { bt } else { let at = grid_track(a, size); if at > 0.0 { at } else { bt } };
     }
     if let Some(f) = t.strip_suffix("fr").and_then(parse_f) {
         return -f.clamp(0.01, 100.0);
@@ -216,7 +216,7 @@ fn grid_track(t: &str, size: f32) -> f32 {
     match length(t, size) {
         Some(v) if v > 0.0 => v.min(9999.0),
         Some(_) => 0.001,
-        None => -1.0,
+        None => -500.0, // auto / min-content — mazmun eni
     }
 }
 

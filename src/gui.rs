@@ -13577,7 +13577,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     }
                 }
                 w = w.min(full0.saturating_sub(lf.0 + rf.0)).max(u * 2);
-                let x = if b.okind == 1 { page_pad0 + lf.0 } else { page_pad0 + full0 - rf.0 - w };
+                let x = if b.okind == 1 { page_pad0 + lf.0 } else { page_pad0 + full0.saturating_sub(rf.0 + w) };
                 let bottom = lay(web, &refs, x, w, y, skip, items, deco, anc);
                 let f = if b.okind == 1 { &mut lf } else { &mut rf };
                 if f.1 <= y {
@@ -13709,6 +13709,14 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             // order: ustunlar tartibi (barqaror saralaş — teng qiymatlar hujjat tartibida)
             if cols.iter().any(|c| c.1[0].ford != 0) {
                 cols.sort_by_key(|c| c.1[0].ford);
+            }
+            // grid-template-areas: nomli joylar qator / ustun tartibida, avtomatiklar — oxirida
+            let garea = b.fmode == 3 && cols.iter().any(|c| c.1[0].gpos.0 > 0);
+            if garea {
+                cols.sort_by_key(|c| {
+                    let p = c.1[0].gpos;
+                    if p.0 > 0 { p.0 as u16 * 16 + p.1 as u16 } else { 4000 }
+                });
             }
             // grid: repeat(auto-fill, minmax(N, 1fr)) — sig'adigan ustunlar soni
             let gcols = if b.fmode == 3 && b.fgmin > 0.0 {
@@ -13903,6 +13911,40 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     }
                 }
                 rows.push(s0..cols.len());
+            } else if garea {
+                // nomli joylar: bir xil qatordagilar bitta qatorga; avtomatiklar ketma-ket töldiriladi
+                let (mut s0, mut cur, mut ac) = (0usize, 0u8, 0usize);
+                for k in 0..cols.len() {
+                    let p = cols[k].1[0].gpos;
+                    if p.0 > 0 {
+                        if k > s0 && p.0 != cur {
+                            rows.push(s0..k);
+                            s0 = k;
+                        }
+                        cur = p.0;
+                        gcol[k] = (p.1 as usize).saturating_sub(1).min(gcols - 1);
+                    } else {
+                        if cur != 255 {
+                            if k > s0 {
+                                rows.push(s0..k);
+                                s0 = k;
+                            }
+                            cur = 255;
+                            ac = 0;
+                        }
+                        let sp = span_of(&cols[k]);
+                        if ac + sp > gcols && k > s0 {
+                            rows.push(s0..k);
+                            s0 = k;
+                            ac = 0;
+                        }
+                        gcol[k] = ac.min(gcols - 1);
+                        ac += sp;
+                    }
+                }
+                if s0 < cols.len() {
+                    rows.push(s0..cols.len());
+                }
             } else if gspan {
                 // grid-column: span N / grid-row: span N — qator bo'ş ustun joylariga (slot) töldiriladi
                 let mut occ = alloc::vec![0u8; gcols];
@@ -13950,6 +13992,72 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     k += per_row;
                 }
             }
+            // grid treklari (grid-template-columns: px / % / fr / auto) — ustunlarning x va eni
+            let gtr0 = cols.first().map(|c| c.1[0].gtr).unwrap_or([0.0; 6]);
+            let item_span = |k: usize| {
+                let p = cols[k].1[0].gpos;
+                if p.0 > 0 { (p.2 as usize).max(1) } else { span_of(&cols[k]) }
+            };
+            let gtrk: Option<Vec<(usize, usize)>> = if b.fmode == 3 && b.fgmin <= 0.0 && gcols <= 6 && (garea || gtr0.iter().any(|t| *t != 0.0)) {
+                if !garea && !gspan {
+                    for rr in rows.iter() {
+                        for k in rr.clone() {
+                            gcol[k] = (k - rr.start).min(gcols - 1);
+                        }
+                    }
+                }
+                let n = gcols.max(1);
+                let avail = full.saturating_sub(gap * (n - 1));
+                let has_fr = gtr0[..n].iter().any(|t| *t <= 0.0 && *t > -400.0);
+                let mut w = alloc::vec![0usize; n];
+                let (mut frs, mut used) = (0.0f32, 0usize);
+                for i in 0..n {
+                    let t = gtr0[i];
+                    if t >= 10000.0 {
+                        w[i] = (avail as f32 * (t - 10000.0) / 100.0) as usize;
+                    } else if t > 0.0 {
+                        w[i] = lpx(t).min(avail);
+                    } else if t < -400.0 {
+                        // auto: shu ustundagi (span 1) elementlarning mazmun eni
+                        let mut m = 0;
+                        for k in 0..cols.len() {
+                            if gcol[k] == i && item_span(k) == 1 {
+                                let (ir, dr, iw) = lay_measure3(web, &cols[k].1, avail, b.flex, anc);
+                                m = m.max(if iw > 0 { iw } else { ir.max(dr) } + u);
+                            }
+                        }
+                        w[i] = m.min(if has_fr { avail * 2 / 5 } else { avail });
+                    } else {
+                        frs += if t < 0.0 { -t } else { 1.0 };
+                        continue;
+                    }
+                    used += w[i];
+                }
+                if used > avail && used > 0 {
+                    for i in 0..n {
+                        w[i] = w[i] * avail / used;
+                    }
+                    used = avail;
+                }
+                let rem = avail.saturating_sub(used);
+                if frs > 0.0 {
+                    for i in 0..n {
+                        let t = gtr0[i];
+                        if t <= 0.0 && t > -400.0 {
+                            w[i] = (rem as f32 * (if t < 0.0 { -t } else { 1.0 }) / frs) as usize;
+                        }
+                    }
+                }
+                let mut out = Vec::with_capacity(n);
+                let mut x = 0;
+                for i in 0..n {
+                    out.push((x, w[i]));
+                    x += w[i] + gap;
+                }
+                Some(out)
+            } else {
+                None
+            };
             for rr in rows {
                 let row = &cols[rr.clone()];
                 let n = row.len();
@@ -13991,7 +14099,13 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                         }
                     }
                 }
-                let widths: Vec<usize> = if gspan {
+                let widths: Vec<usize> = if let Some(tk) = &gtrk {
+                    rr.clone().map(|k| {
+                        let c0 = gcol[k].min(tk.len() - 1);
+                        let c1 = (c0 + item_span(k)).min(tk.len()) - 1;
+                        tk[c1].0 + tk[c1].1 - tk[c0].0
+                    }).collect()
+                } else if gspan {
                     let slot = full.saturating_sub(gap * (gcols - 1)) / gcols;
                     row.iter().map(|c| {
                         let sp = span_of(c);
@@ -14021,6 +14135,9 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 for (ri, (c, w)) in row.iter().zip(widths.iter()).enumerate() {
                     if gspan {
                         x = page_pad + gcol[rr.start + ri] * (slot + gap);
+                    }
+                    if let Some(tk) = &gtrk {
+                        x = page_pad + tk[gcol[rr.start + ri].min(tk.len() - 1)].0;
                     }
                     if let Some((_, tx)) = &tab_cells {
                         x = page_pad + tx[rr.start + ri];
