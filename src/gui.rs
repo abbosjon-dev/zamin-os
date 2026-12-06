@@ -13522,7 +13522,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 .max(u * 2);
                 if given.is_none() && !(l.is_some() && r.is_some()) {
                     // shrink-to-fit: avval ölçab olamiz
-                    w = lay_measure(web, &refs, w, skip, anc).0.clamp(u, w);
+                    w = lay_measure(web, &refs, w, skip, anc).0.max(u).min(w);
                 }
                 let x = match (l, r) {
                     (Some(l), _) => (a.1 as isize + l).max(0) as usize,
@@ -13554,7 +13554,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     Some((v, true)) => pcw(full0, v, b.owpx),
                     Some((v, false)) => lpx(v).min(full0),
                     None => {
-                        lay_measure(web, &refs, full0 / 2, skip, anc).0.clamp(u * 2, full0 / 2)
+                        lay_measure(web, &refs, full0 / 2, skip, anc).0.max(u * 2).min(full0 / 2)
                     }
                 }
                 .max(u * 2);
@@ -13726,7 +13726,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                                     if dr + 1 >= full { ir } else { dr.max(ir) }
                                 }
                             } else if c.1[0].fgrow > 0.0 { ir } else { dr };
-                            r.clamp(u * 2, full)
+                            r.max(u * 2).min(full)
                         }
                     })
                     .collect()
@@ -13786,7 +13786,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                                     let ir2 = if ir + 1 >= full { iw + ins } else { ir };
                                     if dr + 1 >= full { ir2 } else { dr.max(ir2) }
                                 }
-                                .clamp(u / 2, full);
+                                .max(u / 2).min(full);
                                 let f = match c0.fw {
                                     Some((v, true)) => pcw(full, v, c0.fwpx).min(full),
                                     Some((v, false)) => lpx(v).min(full),
@@ -14076,7 +14076,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                         Some((v, false)) => lpx(v).min(bwid),
                         None => {
                             let refs: Vec<&crate::html::Block> = c.1.iter().collect();
-                            lay_measure(web, &refs, bwid, skip, anc).0.clamp(u, bwid)
+                            lay_measure(web, &refs, bwid, skip, anc).0.max(u).min(bwid)
                         }
                     }
                     .max(2)

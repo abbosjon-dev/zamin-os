@@ -2305,7 +2305,7 @@ impl P {
             Some(k) => {
                 let c = &self.stack[k];
                 let (col, fw, grow, rs, fwpx) = match self.stack.get(k + 1) {
-                    Some(ch) => (ch.serial, ch.sty.maxw, ch.sty.grow, ch.rspan, ch.sty.wpx),
+                    Some(ch) => (ch.serial, ch.sty.maxw.filter(|_| !ch.sty.bx.mwcap), ch.sty.grow, ch.rspan, ch.sty.wpx),
                     None => (c.serial, None, 0.0, 1, 0.0),
                 };
                 (c.serial, col, c.sty.flex, c.sty.gap, c.sty.gcols, c.sty.justify, fw, grow, rs, fwpx)
@@ -2333,7 +2333,7 @@ impl P {
                     2 => 3,
                     _ => 0,
                 };
-                (par.serial, o.serial, o.sty.maxw, o.sty.wpx, o.sty.valign, just)
+                (par.serial, o.serial, o.sty.maxw.filter(|_| !o.sty.bx.mwcap), o.sty.wpx, o.sty.valign, just)
             }
             None => (0, 0, None, 0.0, 0, 0),
         };
@@ -2489,11 +2489,11 @@ impl P {
         if blk.flex != 0 && blk.fcol == blk.flex && blk.okind == 0 {
             self.serial += 1;
             blk.fcol = self.serial;
-            (blk.fw, blk.fwpx, blk.fgrow) = (st.maxw, st.wpx, st.grow);
+            (blk.fw, blk.fwpx, blk.fgrow) = (st.maxw.filter(|_| !st.bx.mwcap), st.wpx, st.grow);
         }
         if name == "img" {
             // CSS width / height (px) — atributlardan ustun; aspect-ratio — yetişmaganini töldiradi
-            if let Some((w, false)) = st.maxw {
+            if let Some((w, false)) = st.maxw.filter(|_| !st.bx.mwcap) {
                 blk.iw = w.clamp(1.0, 8000.0) as u16;
             }
             if let Some((h, false)) = st.h {
@@ -2504,6 +2504,16 @@ impl P {
                     blk.ih = (blk.iw as f32 / st.ar).clamp(1.0, 8000.0) as u16;
                 } else if blk.ih > 0 && blk.iw == 0 {
                     blk.iw = (blk.ih as f32 * st.ar).clamp(1.0, 8000.0) as u16;
+                }
+            }
+            // max-width (px): rasm kattaroq bölsa — mutanosib kiçrayadi
+            if let (true, Some((m, false))) = (st.bx.mwcap, st.maxw) {
+                let m = m.clamp(1.0, 8000.0) as u16;
+                if blk.iw > m {
+                    if blk.ih > 0 {
+                        blk.ih = ((blk.ih as u32 * m as u32) / blk.iw as u32).max(1) as u16;
+                    }
+                    blk.iw = m;
                 }
             }
             blk.fit = st.ofit;

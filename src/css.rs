@@ -177,6 +177,7 @@ pub struct BoxX {
     pub bdf: f32,          // backdrop-filter: blur() radiusi (CSS px)
     pub blend: u8,         // mix-blend-mode: BL_*
     pub pchild: f32,       // perspective xossasi: bolalarning 3D burilişlari uçun (px)
+    pub mwcap: bool,       // maxw faqat max-width dan (çegara, aniq en emas)
     pub clipt: bool,       // background-clip: text
     pub bga: u8,           // fon rangi alfasi (0 — şaffof emas): rgba() / #rrggbbaa
 }
@@ -191,7 +192,7 @@ pub const BL_DIFFERENCE: u8 = 6;
 pub const BL_EXCLUSION: u8 = 7;
 
 impl BoxX {
-    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0 };
+    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0, mwcap: false };
 }
 
 /// background-image: url(...) — manzil xeşi, ölçam (0 — auto, 1 — cover, 2 — contain, 3 — eni px),
@@ -3275,6 +3276,7 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
             // flex: 0 0 200px — o'smaydigan bola belgilangan enda
             if prop == "flex" && s.grow == 0.0 {
                 if let Some(b) = t.iter().rev().find(|x| x.ends_with("px") || x.ends_with('%') || x.ends_with("em")) {
+                    s.bx.mwcap = false;
                     s.maxw = match b.strip_suffix('%') {
                         Some(p) => parse_f(p).map(|f| (f, true)),
                         None => length(b, s.size).map(|f| (f, false)),
@@ -3284,6 +3286,7 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
         }
         "flex-basis" if low.trim() != "auto" && low.trim() != "content" => {
             if s.grow == 0.0 {
+                s.bx.mwcap = false;
                 s.maxw = match low.trim().strip_suffix('%') {
                     Some(p) => parse_f(p).map(|f| (f, true)),
                     None => length(&low, s.size).map(|f| (f, false)),
@@ -3665,14 +3668,32 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
             s.radius[i] = low.split(|c: char| c.is_whitespace() || c == '/').find(|x| !x.is_empty()).and_then(|x| radius_val(x, s.size)).unwrap_or(0.0);
         }
         "width" | "max-width" => {
-            if let Some(p) = low.strip_suffix('%') {
-                if let Some(f) = parse_f(p) {
-                    s.maxw = Some((f.clamp(1.0, 100.0), true));
-                    s.wpx = 0.0;
+            let v = if let Some(p) = low.strip_suffix('%') {
+                parse_f(p).map(|f| (f.clamp(1.0, 100.0), true))
+            } else {
+                length(&low, s.size).filter(|v| *v > 0.0).map(|px| (px, false))
+            };
+            if prop == "max-width" {
+                // max-width — faqat çegara: aniq width bölsa (px) kiçigi olinadi, aks holda
+                // çegara sifatida saqlanadi (flex / inline-block / rasm uni en deb olmaydi)
+                match (s.maxw, v) {
+                    (_, None) if low.trim() == "none" && s.bx.mwcap => {
+                        s.maxw = None;
+                        s.bx.mwcap = false;
+                    }
+                    (Some((w, false)), Some((m, false))) if !s.bx.mwcap => s.maxw = Some((w.min(m), false)),
+                    (Some(_), Some(_)) if !s.bx.mwcap => {}
+                    (_, Some(m)) => {
+                        s.maxw = Some(m);
+                        s.wpx = 0.0;
+                        s.bx.mwcap = true;
+                    }
+                    _ => {}
                 }
-            } else if let Some(px) = length(&low, s.size).filter(|v| *v > 0.0) {
-                s.maxw = Some((px, false));
+            } else if let Some(m) = v {
+                s.maxw = Some(m);
                 s.wpx = 0.0;
+                s.bx.mwcap = false;
             }
         }
         "height" | "min-height" => {
@@ -4129,6 +4150,10 @@ fn apply_calc(s: &mut Sty, prop: &str, low: &str, parent: f32) {
     let whole = t.starts_with("calc(") && close_paren(t, 4) == Some(t.len() - 1);
     match prop {
         "width" | "max-width" if whole => {
+            if prop == "max-width" && s.maxw.is_some() && !s.bx.mwcap {
+                return;
+            }
+            s.bx.mwcap = prop == "max-width";
             if let Some(c) = calc(t, s.size).filter(|c| !c.num) {
                 if c.pct != 0.0 {
                     s.maxw = Some((c.pct.clamp(0.1, 1000.0), true));
