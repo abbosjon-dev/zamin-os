@@ -251,6 +251,7 @@ pub struct ElInfo {
     pub ser: u32,          // element seriyasi (quti fonlari uçun; 0 — nomaʼlum)
     pub after_t: u32,      // keyingi şu turdagi aka-ukalar soni (:last-of-type)
     pub empty: bool,       // :empty
+    pub hself: bool,       // öz uslubi bilan yaşirin (ajdoddan meros emas) — qayta uslublaşda avlodlar uçun
 }
 
 #[derive(Clone)]
@@ -1621,10 +1622,17 @@ impl Doc {
                 a.paused = n.paused;
             }
         }
+        // Yaşiriş: elementning öz holati (ajdodlardan meros emas) — faqat özgarganda avlodlarga
+        let anc_hid = self.path_hidden(self.elems[el].parent);
+        let new_self = st.hidden && !anc_hid;
+        let hchanged = self.elems[el].hself != new_self;
+        self.elems[el].hself = new_self;
         for bi in 0..self.blocks.len() {
             let whole = self.blocks[bi].el == e;
             if whole {
-                self.blocks[bi].hidden = st.hidden;
+                if hchanged {
+                    self.blocks[bi].hidden = anc_hid || new_self;
+                }
                 if st.bg.is_some() || self.blocks[bi].bgk == 0 {
                     self.blocks[bi].bg = st.bg;
                 }
@@ -1674,12 +1682,28 @@ impl Doc {
                 inp.fg = st.color;
             }
         }
-        // Yaşiriş butun avlod bloklariga
-        for bi in 0..self.blocks.len() {
-            if self.blocks[bi].el != e && self.within(self.blocks[bi].el, e) {
-                self.blocks[bi].hidden = st.hidden;
+        // Yaşiriş avlod bloklariga: har biri öz ajdodlar zanjiri bo'yiça (ichidagi öz-özidan yaşirin
+        // elementlar — yopiq açiluvçi menyular — oçilib ketmaydi)
+        if hchanged {
+            for bi in 0..self.blocks.len() {
+                if self.blocks[bi].el != e && self.within(self.blocks[bi].el, e) {
+                    let h = self.path_hidden(self.blocks[bi].el);
+                    self.blocks[bi].hidden = h;
+                }
             }
         }
+    }
+    /// Element yoki uning birorta ajdodi öz uslubi bilan yaşirinmi
+    fn path_hidden(&self, el: u16) -> bool {
+        let (mut k, mut n) = (el, 0);
+        while k != NO_EL && (k as usize) < self.elems.len() && n < 512 {
+            if self.elems[k as usize].hself {
+                return true;
+            }
+            k = self.elems[k as usize].parent;
+            n += 1;
+        }
+        false
     }
     /// Oddiy tanlagiç böyiça elementlar: "#id", ".klass", "teg", "teg.klass".
     pub fn query_all(&self, sel: &str) -> Vec<usize> {
@@ -2339,7 +2363,7 @@ impl P {
             Some(k) => self.stack[..k]
                 .iter()
                 .enumerate()
-                .filter(|(_, o)| o.sty.flex == 3)
+                .filter(|(_, o)| (o.sty.flex == 1 || o.sty.flex == 3) && o.tag != "tr")
                 .filter_map(|(i, o)| self.stack.get(i + 1).map(|ch| (o.serial, ch.serial)))
                 .collect(),
             None => Vec::new(),
@@ -2587,7 +2611,7 @@ impl P {
             const KEEP: [&str; 5] = ["input", "textarea", "select", "button", "label"];
             let tag = if KEEP.contains(&e.tag.as_str()) { e.tag.clone() } else { String::from("#frame") };
             if keep {
-                self.doc.elems.push(ElInfo { id: String::new(), tag, onclick: None, classes: Vec::new(), parent: remap(e.parent), label_for: String::new(), style: String::new(), attrs: Vec::new(), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false });
+                self.doc.elems.push(ElInfo { id: String::new(), tag, onclick: None, classes: Vec::new(), parent: remap(e.parent), label_for: String::new(), style: String::new(), attrs: Vec::new(), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false, hself: false });
             }
         }
         let ioff = self.doc.inputs.len() as u16;
@@ -2827,7 +2851,7 @@ impl P {
             let classes: Vec<String> = attr(tag, "class").map(|c| c.split_whitespace().map(String::from).collect()).unwrap_or_default();
             let parent = self.el();
             let attrs = if self.need.0 { all_attrs(tag) } else { Vec::new() };
-            self.doc.elems.push(ElInfo { id, tag: String::from("input"), onclick, classes, parent, label_for: String::new(), style: attr(tag, "style").unwrap_or_default(), attrs, nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false });
+            self.doc.elems.push(ElInfo { id, tag: String::from("input"), onclick, classes, parent, label_for: String::new(), style: attr(tag, "style").unwrap_or_default(), attrs, nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false, hself: false });
             (self.doc.elems.len() - 1) as u16
         });
         let size = attr(tag, "size").and_then(|v| v.parse().ok()).unwrap_or(if kind == 0 || kind == 3 { 20 } else { 0 });
@@ -2983,7 +3007,7 @@ impl P {
         let classes: Vec<String> = attr(tag, "class").unwrap_or_default().split_whitespace().map(String::from).collect();
         let parent = self.el();
         let id = attr(tag, "id").unwrap_or_default();
-        self.doc.elems.push(ElInfo { id, tag: String::from(name), onclick: attr(tag, "onclick"), classes, parent, label_for: String::new(), style: attr(tag, "style").unwrap_or_default(), attrs: all_attrs(tag), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: true });
+        self.doc.elems.push(ElInfo { id, tag: String::from(name), onclick: attr(tag, "onclick"), classes, parent, label_for: String::new(), style: attr(tag, "style").unwrap_or_default(), attrs: all_attrs(tag), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: true, hself: false });
         (self.doc.elems.len() - 1) as u16
     }
     fn open(&mut self, name: &str, tag: &str) {
@@ -3100,7 +3124,7 @@ impl P {
         let el = if self.doc.elems.len() < 60_000 {
             let label_for = if name == "label" { attr(tag, "for").unwrap_or_default() } else { String::new() };
             let all = if attrs.is_empty() { all_attrs(tag) } else { attrs.clone() };
-            self.doc.elems.push(ElInfo { id: id.clone(), tag: String::from(name), onclick, classes: classes.clone(), parent: self.el(), label_for, style: attr(tag, "style").unwrap_or_default(), attrs: all, nth: 0, after: u32::MAX, ser: self.serial + 1, after_t: u32::MAX, empty: self.next_empty });
+            self.doc.elems.push(ElInfo { id: id.clone(), tag: String::from(name), onclick, classes: classes.clone(), parent: self.el(), label_for, style: attr(tag, "style").unwrap_or_default(), attrs: all, nth: 0, after: u32::MAX, ser: self.serial + 1, after_t: u32::MAX, empty: self.next_empty, hself: st.hidden && !self.stack.last().is_some_and(|o| o.sty.hidden) });
             (self.doc.elems.len() - 1) as u16
         } else {
             self.el()
@@ -3154,7 +3178,7 @@ impl P {
         let fx = self.stack[top].sty.flex;
         if (fx == 1 || fx == 3) && !self.stack[top].sty.hidden && name != "tr" {
             self.stack[top].sty.flex = 0;
-            if let Some(k) = self.flex_k().filter(|&k| k < top && self.stack[k].sty.flex == 3) {
+            if let Some(k) = self.flex_k().filter(|&k| k < top && self.stack[k].tag != "tr" && (self.stack[k].sty.flex == 1 || self.stack[k].sty.flex == 3)) {
                 self.flush();
                 let os = self.stack[k].serial;
                 let nb = self.stack[k + 1].nb.min(self.doc.blocks.len());
@@ -3197,6 +3221,11 @@ impl P {
         };
         let Some((st, text)) = got else { return };
         if st.hidden {
+            return;
+        }
+        // flex / grid konteynerdagi matnsiz absolyut bezak (chiziq, soya) — oqimdan taşqarida;
+        // flex elementi bölib, qatordagi joyni egallab olmasin
+        if st.pos >= 2 && text.trim().is_empty() && matches!(self.stack[n].sty.flex, 1 | 3) {
             return;
         }
         let tag = String::from(if which == css::PE_BEFORE { "::before" } else { "::after" });
@@ -3940,7 +3969,7 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
                     let id = attr(t, "id").unwrap_or_default();
                     let classes: Vec<String> = attr(t, "class").map(|c| c.split_whitespace().map(String::from).collect()).unwrap_or_default();
                     let parent = p.el();
-                    p.doc.elems.push(ElInfo { id, tag: String::from("template"), onclick: None, classes, parent, label_for: String::new(), style: String::new(), attrs: all_attrs(t), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false });
+                    p.doc.elems.push(ElInfo { id, tag: String::from("template"), onclick: None, classes, parent, label_for: String::new(), style: String::new(), attrs: all_attrs(t), nth: 0, after: u32::MAX, ser: 0, after_t: u32::MAX, empty: false, hself: false });
                     let k = (p.doc.elems.len() - 1) as u16;
                     p.doc.tmpl.push((k, String::from(&src[i..e])));
                 }

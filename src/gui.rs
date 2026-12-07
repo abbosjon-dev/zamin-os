@@ -13507,7 +13507,8 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             }
         }
         // --- position: absolute / fixed va float: oqimdan taşqari ---
-        if b.oser != 0 && b.okind != 0 {
+        // (flex / grid elementi içidagi float — avval guruh, float öz ustunida joylanadi)
+        if b.oser != 0 && b.okind != 0 && !(fg_end.is_some() && b.oser > b.flex) {
             let mut j = bi;
             while j < vis.len() && vis[j].oser == b.oser {
                 j += 1;

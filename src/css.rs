@@ -4460,7 +4460,12 @@ pub fn compute(parent: &Sty, rules: &[Rule], el: &ElRef, ancestors: &[ElRef], in
 /// `compute` + maxsus xossalar: ota o'zgaruvçilaridan (`pvars`) meros oladi, öz `--nom` larini
 /// qöşadi va var() larni qiymat qöllanişidan oldin almaştiradi. Qaytaradi: uslub va bolalar uçun tóplam.
 pub fn compute_v(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancestors: &[ElRef], inline: Option<&str>) -> (Sty, Vars) {
-    let (s, vars, _) = cascade(parent, pvars, rules, el, ancestors, inline, 0);
+    let (mut s, vars, _) = cascade(parent, pvars, rules, el, ancestors, inline, 0);
+    // visibility: hidden / opacity: 0 + position: absolute / fixed (yoki height: 0 + overflow: hidden) —
+    // oqimda joy olmaydi, körinmaydi: display: none kabi (yopiq açiluvçi menyular: Wikipedia, GitHub)
+    if (s.invis || s.opacity <= 0.0) && (s.pos >= 2 || s.ovf == 1 && s.h.is_some_and(|h| h.0 <= 0.0 && !h.1)) {
+        s.hidden = true;
+    }
     (s, vars)
 }
 

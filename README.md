@@ -302,6 +302,11 @@ ustunida joylanadi. Wikipedia: chapda mundarija, örtada maqola, öngda sozlamal
 
 ![Wikipedia uç ustunli maketda](docs/web-real-wiki.png)
 
+Ichma-ich flex / grid: element içidagi flex qatori, grid ustunidagi float va absolyut bezaklar
+öz joyida; yopiq açiluvçi menyular (`visibility: hidden` + `position: absolute`) joy egallamaydi:
+
+![Ichma-ich flex va grid sinov sahifasi](docs/web-nested-flex.png)
+
 Haqiqiy saytlarni oçiş uçun qilingan işlar:
 - **HTTP siqiş**: `Content-Encoding: gzip / deflate / br` (o'z inflate va Brotli dekoderlarimiz), tarmoq
   xatolarida qayta urinişlar.
