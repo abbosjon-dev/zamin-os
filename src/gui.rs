@@ -12682,7 +12682,7 @@ fn web_layout_in(web: &Web, width: usize) -> (Vec<WItem>, Vec<Deco>, usize) {
             let empty = b.spans.iter().all(|s| s.text.is_empty() && s.input == NO_EL);
             // böş paragraf va belgisiz (list-style: none) böş ro'yxat bandi — faqat id langari
             // (Wikipedia mundarijasi: har <li id> dan keyin bir qator böşliq qolardi)
-            !b.hidden && !(empty && (b.kind == HK::P || matches!(b.kind, HK::Li(..)) && b.mark == crate::html::MARK_NONE))
+            !b.hidden && (b.anch || !(empty && (b.kind == HK::P || matches!(b.kind, HK::Li(..)) && b.mark == crate::html::MARK_NONE)))
         })
         .collect();
     let mut anc = alloc::vec![(0u32, u, u / 2, width.saturating_sub(u * 2))];
@@ -13459,6 +13459,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             set_z(zp, items, deco);
         }
         let b = vis[bi];
+        // langar blok — faqat taşqi konteyner guruhini boşlaş uçun; guruh içida (ustunda) çizilmaydi
+        if b.anch && !(b.flex != 0 && b.flex != skip && (b.fmode == 1 || b.fmode == 3)) {
+            bi += 1;
+            continue;
+        }
         // z-index: şu blok (yoki oqimdan taşqari guruh) çiqargan hamma narsa uning qatlamida
         if b.z != 0 {
             zpend = Some((items.len(), deco.len(), b.z));
@@ -13482,7 +13487,7 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
         // flex / grid guruhi: konteyner va uni öragan qutilar — guruh atrofida
         let fg_end = if b.flex != 0 && b.flex != skip && (b.fmode == 1 || b.fmode == 3) {
             let mut j = bi;
-            while j < vis.len() && vis[j].flex == b.flex {
+            while j < vis.len() && (vis[j].flex == b.flex || vis[j].fout.iter().any(|o| o.0 == b.flex)) {
                 j += 1;
             }
             Some(j)
@@ -13701,9 +13706,11 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             let run = &vis[bi..j];
             let mut cols: Vec<(u32, Vec<&crate::html::Block>)> = Vec::new();
             for x in run {
-                match cols.iter_mut().find(|c| c.0 == x.fcol) {
+                // ichki konteyner bloki — taşqi konteynerdagi elementi bo'yiça
+                let key = if x.flex == b.flex { x.fcol } else { x.fout.iter().find(|o| o.0 == b.flex).map_or(x.fcol, |o| o.1) };
+                match cols.iter_mut().find(|c| c.0 == key) {
                     Some(c) => c.1.push(x),
-                    None => cols.push((x.fcol, alloc::vec![*x])),
+                    None => cols.push((key, alloc::vec![*x])),
                 }
             }
             // order: ustunlar tartibi (barqaror saralaş — teng qiymatlar hujjat tartibida)

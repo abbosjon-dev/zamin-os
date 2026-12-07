@@ -205,7 +205,8 @@ fn grid_track(t: &str, size: f32) -> f32 {
     if let Some(inner) = t.strip_prefix("minmax(").and_then(|x| x.strip_suffix(')')) {
         let (a, b) = inner.split_once(',').unwrap_or((inner, inner));
         let bt = grid_track(b, size);
-        return if bt < 0.0 && bt > -400.0 { bt } else { let at = grid_track(a, size); if at > 0.0 { at } else { bt } };
+        // minmax(min, max): fr / uzunlik — max (trek shu qadar kengayadi); auto — min uzunlik bölsa u
+        return if bt > -400.0 { bt } else { let at = grid_track(a, size); if at > 0.001 { at } else { bt } };
     }
     if let Some(f) = t.strip_suffix("fr").and_then(parse_f) {
         return -f.clamp(0.01, 100.0);

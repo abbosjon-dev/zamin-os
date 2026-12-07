@@ -158,6 +158,8 @@ pub struct Block {
     pub tgrad: Option<css::Grad>, // background-clip: text — blok matni gradient bilan böyaladi
     pub fline: Option<(Option<u32>, bool, u32)>, // ::first-line: (rang, qalin, text-decoration) — birinçi qatorga
     pub fchain: Vec<Cbox>,       // flex / grid bolasi: konteynerning özi va uni öragan qutilar (taşqaridan)
+    pub fout: Vec<(u32, u32)>,   // taşqi flex / grid konteynerlar (seriya, element seriyasi) — ichma-ich maket
+    pub anch: bool,              // langar: element birinçi mazmuni ichki konteyner bölsa — uning xossalari
 }
 
 /// Konteyner (quti) xossalari: fon, çegara, padding, kenglik, chekinişlar, soya, alfa, relative siljiş.
@@ -2332,6 +2334,16 @@ impl P {
             }
             _ => ([0.0; 6], (0, 0, 0)),
         };
+        // Taşqi qator-flex / grid konteynerlar (jadval qatorisiz): blok ularning elementi içida
+        let fout: Vec<(u32, u32)> = match self.flex_k() {
+            Some(k) => self.stack[..k]
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.sty.flex == 3)
+                .filter_map(|(i, o)| self.stack.get(i + 1).map(|ch| (o.serial, ch.serial)))
+                .collect(),
+            None => Vec::new(),
+        };
         let fopt = self.flex_k().map(|k| &self.stack[k]).map(|c| c.sty.fwrap as u8 | (c.sty.aitems.min(3) << 1)).unwrap_or(0);
         // flex bolasi: order, align-self; grid konteyner: auto-fill eng kiçik eni
         let fchild = match self.flex_k() {
@@ -2467,7 +2479,7 @@ impl P {
             hser, hmin, hfix, lh: line_factor(&st),
             ws: st.ws, clip, ellip, op, bop, outer, z, fopt, fit: 0,
             bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.tab_of(), tcol: self.tcol_of(), gtr: gplace.0, gpos: gplace.1, ifilt: None,
-            bx: cs.bx, fspan: fchild.3, mcol: None, hmax, cser, ccols, cgap, wb: st.wb, tgrad: st.tgrad, fline: None, fchain,
+            bx: cs.bx, fspan: fchild.3, mcol: None, hmax, cser, ccols, cgap, wb: st.wb, tgrad: st.tgrad, fline: None, fchain, fout, anch: false,
         }
     }
     /// Böş (void) element (img) uçun float / position: uslubi hisoblanib, blok oqimdan çiqariladi.
@@ -3136,6 +3148,24 @@ impl P {
             self.kids_mut().push(Sib { tag: String::from(name), id: String::new(), classes: Vec::new(), attrs: Vec::new() });
         }
         self.stack.push(Open { tag: String::from(name), id, classes, sty: st, el, link, serial, input: NO_EL, rspan, nb, vars, attrs, nth, after, after_t: if self.need.2 { self.next_after_t } else { u32::MAX }, empty: self.need.2 && self.next_empty, kids: Vec::new(), txt: self.next_txt, tcol: if name == "td" || name == "th" { self.next_tcol } else { 0 } });
+        // Ichma-ich konteyner: taşqi flex / grid elementining birinçi mazmuni şu bölsa —
+        // langar blok (taşqi konteynerga tegişli, elementning grid-area / eni / order xossalari)
+        let top = self.stack.len() - 1;
+        let fx = self.stack[top].sty.flex;
+        if (fx == 1 || fx == 3) && !self.stack[top].sty.hidden && name != "tr" {
+            self.stack[top].sty.flex = 0;
+            if let Some(k) = self.flex_k().filter(|&k| k < top && self.stack[k].sty.flex == 3) {
+                self.flush();
+                let os = self.stack[k].serial;
+                let nb = self.stack[k + 1].nb.min(self.doc.blocks.len());
+                if !self.doc.blocks[nb..].iter().any(|b| b.flex == os) && self.doc.blocks.len() < 200_000 {
+                    let mut a = self.new_block(Kind::P);
+                    a.anch = true;
+                    self.doc.blocks.push(a);
+                }
+            }
+            self.stack[top].sty.flex = fx;
+        }
     }
     /// `::before` / `::after` (`which`): joriy (steq tepasidagi) element uçun uslub va `content`
     /// hisoblanadi; bor bölsa — sintetik qator içi (yoki display: block / inline-block bölsa — blok)
@@ -4693,7 +4723,7 @@ pub fn plain(text: &str) -> Doc {
         oser: 0, okind: 0, ow: None, owpx: 0.0, oins: [None; 4], pk: 0, aser: 0, rdx: 0.0, rdy: 0.0, bdx: 0.0, bdy: 0.0, clear: 0,
         hser: 0, hmin: 0.0, hfix: false, lh: 0.0,
         ws: 0, clip: 0, ellip: false, op: 255, bop: 255, outer: Vec::new(), z: 0, fopt: 0, fit: 0,
-        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: 0, tcol: 0, gtr: [0.0; 6], gpos: (0, 0, 0), ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(),
+        bside: 15, tind: 0.0, ford: 0, fself: 0, fgmin: 0.0, ftab: 0, tcol: 0, gtr: [0.0; 6], gpos: (0, 0, 0), ifilt: None, bx: css::BoxX::NONE, fspan: 0, mcol: None, hmax: 0.0, cser: 0, ccols: 0, cgap: 0.0, wb: false, tgrad: None, fline: None, fchain: Vec::new(), fout: Vec::new(), anch: false,
     });
     d
 }

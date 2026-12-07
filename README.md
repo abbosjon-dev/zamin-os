@@ -296,6 +296,12 @@ Veb dvigatelining oxirgi bo'shliqlari to'ldirildi (0.0.44):
 
 ![Jadval ustunlari mazmun enida](docs/web-table-auto.png)
 
+CSS grid: `grid-template-columns` treklari (px, %, `fr`, `auto`, `minmax()`), `grid-template-areas` /
+`grid-area` nomli joylari va ichma-ich konteynerlar — grid elementi içidagi flex / grid mazmuni öz
+ustunida joylanadi. Wikipedia: chapda mundarija, örtada maqola, öngda sozlamalar paneli:
+
+![Wikipedia uç ustunli maketda](docs/web-real-wiki.png)
+
 Haqiqiy saytlarni oçiş uçun qilingan işlar:
 - **HTTP siqiş**: `Content-Encoding: gzip / deflate / br` (o'z inflate va Brotli dekoderlarimiz), tarmoq
   xatolarida qayta urinişlar.
