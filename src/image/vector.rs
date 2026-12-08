@@ -284,11 +284,18 @@ fn blend_px(img: &mut Image, x: usize, y: usize, c: u32, a: u32) {
         return;
     }
     let bg = img.px[i];
+    // fon shaffofligi (yuqori bayt: 255 — töla shaffof): "over" kompozitsiya
+    let ab = 255 - (bg >> 24);
     let ia = 255 - a;
-    let r = (((c >> 16) & 0xff) * a + ((bg >> 16) & 0xff) * ia) / 255;
-    let g = (((c >> 8) & 0xff) * a + ((bg >> 8) & 0xff) * ia) / 255;
-    let b = ((c & 0xff) * a + (bg & 0xff) * ia) / 255;
-    img.px[i] = (r << 16) | (g << 8) | b;
+    let wb = ab * ia / 255; // fon hissasi
+    let ao = a + wb;
+    if ao == 0 {
+        return;
+    }
+    let r = (((c >> 16) & 0xff) * a + ((bg >> 16) & 0xff) * wb) / ao;
+    let g = (((c >> 8) & 0xff) * a + ((bg >> 8) & 0xff) * wb) / ao;
+    let b = ((c & 0xff) * a + (bg & 0xff) * wb) / ao;
+    img.px[i] = ((255 - ao.min(255)) << 24) | (r << 16) | (g << 8) | b;
 }
 
 /// Qalin chiziq (segment) — ikki uçi dumaloq.

@@ -2408,7 +2408,12 @@ impl P {
         // taşqi quti ajdodlar (eng yaqin qutidan taşqarida, şu flex ustuni içida)
         let outer_open: Vec<&Open> = self.stack[fk.min(self.stack.len())..].iter().rev().take_while(|o| o.tag != "body" && o.tag != "html").filter(|o| o.sty.is_box() && o.serial < bgk).collect();
         // position / float
-        let oi = self.stack.iter().rposition(|o| o.sty.float != 0 || o.sty.pos >= 2);
+        // (flex / grid elementining öz float i e'tiborsiz — CSS: float flex elementiga ta'sir qilmaydi)
+        let oi = self
+            .stack
+            .iter()
+            .enumerate()
+            .rposition(|(i, o)| o.sty.pos >= 2 || o.sty.float != 0 && !(i > 0 && matches!(self.stack[i - 1].sty.flex, 1 | 3)));
         let (oser, okind, ow, oins, pk, owpx) = match oi {
             Some(i) => {
                 let o = &self.stack[i];
@@ -2421,6 +2426,11 @@ impl P {
                 (o.serial, kind, o.sty.maxw, o.sty.ins, pk, o.sty.wpx)
             }
             None => (0, 0, None, [None; 4], 0, 0.0),
+        };
+        // float elementining clear (masalan .infobox { float: right; clear: right }) — uning bloklariga
+        let fclear = match oi {
+            Some(i) if matches!(okind, 1 | 2) => self.stack[i].sty.clear,
+            _ => 0,
         };
         let aser = self.stack.iter().rev().find(|a| a.sty.pos != 0).map(|a| a.serial).unwrap_or(0);
         let off = |o: &Open| -> (f32, f32) {
@@ -2499,7 +2509,7 @@ impl P {
             flex: fl.0, fcol: fl.1, fmode: fl.2, fgap: fl.3, gcols: fl.4, fjust: fl.5, fw: fl.6, fwpx: fl.9, fgrow: fl.7,
             mark: String::new(), det, summary, iw: 0, ih: 0, rspan: fl.8,
             ibg: ib.0, ibc: ib.1, ibw: ib.2, ibwpx: ib.3, iva: ib.4, ijust: ib.5,
-            oser, okind, ow, owpx, oins, pk, aser, rdx, rdy, bdx, bdy, clear: st.clear,
+            oser, okind, ow, owpx, oins, pk, aser, rdx, rdy, bdx, bdy, clear: st.clear | fclear,
             hser, hmin, hfix, lh: line_factor(&st),
             ws: st.ws, clip, ellip, op, bop, outer, z, fopt, fit: 0,
             bside: cs.bside, tind: st.tind, ford: fchild.0, fself: fchild.1, fgmin: fchild.2, ftab: self.tab_of(), tcol: self.tcol_of(), gtr: gplace.0, gpos: gplace.1, ifilt: None,
@@ -3884,6 +3894,12 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
                 let mut markup = alloc::format!("<{}>", tag);
                 markup.push_str(&src[i..e]);
                 markup.push_str("</svg>");
+                // currentColor — joriy CSS matn rangi (GitHub octicon'lari: fill="currentColor")
+                if markup.contains("urrentColor") || markup.contains("urrentcolor") {
+                    let c = p.top().color.unwrap_or(0x1d1d1f);
+                    let hex = alloc::format!("#{:06x}", c & 0xffffff);
+                    markup = markup.replace("currentColor", &hex).replace("currentcolor", &hex);
+                }
                 if !p.hidden() {
                     p.flush();
                     let n = p.doc.svgs.len();

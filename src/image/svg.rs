@@ -56,21 +56,63 @@ fn parse(text: &str) -> Option<Scene> {
         vh = attr(&svg_attrs, "height").and_then(|s| num(strip_unit(&s))).unwrap_or(150.0);
     }
     let mut scene = Scene::new(vw, vh);
-    scene.bg = 0xffffff;
-    // Har bir shakl elementini qayta işlaymiz (daraxtsiz, oddiy)
+    // Shaffof fon (yuqori bayt — shaffoflik, PNG kabi): logotip / ikonka sahifa foni ustida
+    scene.bg = 0xff_ff_ff_ff;
+    // Gradientlar: id → örtaça rang (birinçi va oxirgi stop)
+    let grads = gradient_colors(text);
+    // Guruh konteksti (meros): fill, stroke, stroke-width, transform, yaşirin (defs / clipPath …)
+    let root = Ctx { fill: Some(0x000000), stroke: None, sw: 1.0, m: [1.0, 0.0, 0.0, 1.0, -vx, -vy], skip: false };
+    let root = ctx_child(&root, &svg_attrs, &grads);
+    let mut stack: Vec<(String, Ctx)> = Vec::new();
     let mut pos = 0;
-    while let Some((name, attrs, next)) = next_tag(text, pos) {
+    let mut seen_root = false;
+    while let Some((name, attrs, next, close, selfc)) = next_tag2(text, pos) {
         pos = next;
+        let cur = stack.last().map(|s| s.1).unwrap_or(root);
+        if close {
+            if let Some(k) = stack.iter().rposition(|s| s.0 == name) {
+                stack.truncate(k);
+            }
+            continue;
+        }
+        if name == "svg" && !seen_root {
+            seen_root = true;
+            continue;
+        }
+        const HIDE: [&str; 10] = ["defs", "clipPath", "mask", "symbol", "pattern", "marker", "linearGradient", "radialGradient", "filter", "style"];
+        const GROUP: [&str; 5] = ["g", "a", "svg", "switch", "text"];
+        if HIDE.contains(&name) || GROUP.contains(&name) {
+            if !selfc {
+                let mut c = ctx_child(&cur, &attrs, &grads);
+                if HIDE.contains(&name) {
+                    c.skip = true;
+                }
+                // ichki <svg x y> — siljiş
+                if name == "svg" {
+                    let (x, y) = (fnum(&attrs, "x"), fnum(&attrs, "y"));
+                    c.m = mul(c.m, [1.0, 0.0, 0.0, 1.0, x, y]);
+                }
+                stack.push((String::from(name), c));
+            }
+            if name != "text" {
+                continue;
+            }
+        }
+        if cur.skip {
+            continue;
+        }
+        let me = ctx_child(&cur, &attrs, &grads);
+        if me.skip {
+            continue;
+        }
         // <text> — mazmunni </text> gaça öqiymiz
         if name == "text" || name == "tspan" {
             let content_end = text[pos..].find("</").map(|i| pos + i).unwrap_or(pos);
             let content = decode_entities(text[pos..content_end].trim());
             if !content.is_empty() {
-                let x = fnum(&attrs, "x") - vx;
-                let y = fnum(&attrs, "y") - vy;
-                let size = attr(&attrs, "font-size").and_then(|s| num(strip_unit(&s))).unwrap_or(16.0).max(1.0);
-                let (fill, _, _) = style(&attrs);
-                let col = fill.unwrap_or(0x000000);
+                let (x, y) = apply(me.m, (fnum(&attrs, "x"), fnum(&attrs, "y")));
+                let size = attr(&attrs, "font-size").and_then(|s| num(strip_unit(&s))).unwrap_or(16.0).max(1.0) * scale_of(me.m);
+                let col = me.fill.unwrap_or(0x000000);
                 let anchor = attr(&attrs, "text-anchor").unwrap_or_default();
                 let w = super::text::width(&content, size, false);
                 let ax = match anchor.as_str() {
@@ -82,6 +124,7 @@ fn parse(text: &str) -> Option<Scene> {
             }
             continue;
         }
+        let open_line = matches!(name, "line" | "polyline");
         let shape = match name {
             "rect" => rect(&attrs),
             "circle" => circle(&attrs),
@@ -93,19 +136,216 @@ fn parse(text: &str) -> Option<Scene> {
             _ => None,
         };
         if let Some(mut s) = shape {
-            // viewBox ofsetini ayiramiz
-            if vx != 0.0 || vy != 0.0 {
-                for sp in &mut s.subpaths {
-                    for p in sp {
-                        p.0 -= vx;
-                        p.1 -= vy;
-                    }
+            // meros bilan ranglar
+            s.fill = if open_line { None } else { me.fill };
+            s.stroke = if open_line { me.stroke.or(Some(0x000000)) } else { me.stroke };
+            s.stroke_w = me.sw * scale_of(me.m);
+            if s.fill.is_none() && s.stroke.is_none() {
+                continue;
+            }
+            for sp in &mut s.subpaths {
+                for p in sp.iter_mut() {
+                    *p = apply(me.m, *p);
                 }
             }
             scene.shapes.push(s);
         }
     }
     Some(scene)
+}
+
+/// Guruh konteksti (SVG meros xossalari)
+#[derive(Clone, Copy)]
+struct Ctx {
+    fill: Option<u32>,
+    stroke: Option<u32>,
+    sw: f32,
+    m: [f32; 6], // affin matritsa (a b c d e f)
+    skip: bool,
+}
+
+fn mul(p: [f32; 6], q: [f32; 6]) -> [f32; 6] {
+    [
+        p[0] * q[0] + p[2] * q[1],
+        p[1] * q[0] + p[3] * q[1],
+        p[0] * q[2] + p[2] * q[3],
+        p[1] * q[2] + p[3] * q[3],
+        p[0] * q[4] + p[2] * q[5] + p[4],
+        p[1] * q[4] + p[3] * q[5] + p[5],
+    ]
+}
+
+fn apply(m: [f32; 6], p: Pt) -> Pt {
+    (m[0] * p.0 + m[2] * p.1 + m[4], m[1] * p.0 + m[3] * p.1 + m[5])
+}
+
+fn scale_of(m: [f32; 6]) -> f32 {
+    let det = m[0] * m[3] - m[1] * m[2];
+    let d = if det < 0.0 { -det } else { det };
+    if d > 0.0 { vector::fsqrt(d) } else { 1.0 }
+}
+
+/// transform="translate(..) scale(..) rotate(..) matrix(..) skewX(..)"
+fn parse_transform(t: &str) -> [f32; 6] {
+    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut rest = t;
+    while let Some(o) = rest.find('(') {
+        let name = rest[..o].trim().trim_start_matches(',').trim();
+        let Some(c) = rest[o..].find(')') else { break };
+        let args: Vec<f32> = rest[o + 1..o + c].split(|ch: char| ch == ',' || ch.is_ascii_whitespace()).filter_map(num).collect();
+        let g = |k: usize, d: f32| args.get(k).copied().unwrap_or(d);
+        let q = match name {
+            "matrix" if args.len() == 6 => [args[0], args[1], args[2], args[3], args[4], args[5]],
+            "translate" => [1.0, 0.0, 0.0, 1.0, g(0, 0.0), g(1, 0.0)],
+            "scale" => [g(0, 1.0), 0.0, 0.0, g(1, g(0, 1.0)), 0.0, 0.0],
+            "rotate" => {
+                let a = g(0, 0.0) * 0.017453292;
+                let (co, si) = (vector::cos(a), vector::sin(a));
+                let r = [co, si, -si, co, 0.0, 0.0];
+                let (cx, cy) = (g(1, 0.0), g(2, 0.0));
+                mul(mul([1.0, 0.0, 0.0, 1.0, cx, cy], r), [1.0, 0.0, 0.0, 1.0, -cx, -cy])
+            }
+            "skewX" => [1.0, 0.0, vector::sin(g(0, 0.0) * 0.017453292) / vector::cos(g(0, 0.0) * 0.017453292), 1.0, 0.0, 0.0],
+            "skewY" => [1.0, vector::sin(g(0, 0.0) * 0.017453292) / vector::cos(g(0, 0.0) * 0.017453292), 0.0, 1.0, 0.0, 0.0],
+            _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        };
+        m = mul(m, q);
+        rest = &rest[o + c + 1..];
+    }
+    m
+}
+
+/// Ajdod kontekstidan bola konteksti: öz atributlari / style="" ustun
+fn ctx_child(p: &Ctx, attrs: &str, grads: &[(String, u32)]) -> Ctx {
+    let mut c = *p;
+    let get = |key: &str| -> Option<String> {
+        if let Some(st) = attr(attrs, "style") {
+            for part in st.split(';') {
+                if let Some((k, v)) = part.split_once(':') {
+                    if k.trim() == key {
+                        return Some(String::from(v.trim()));
+                    }
+                }
+            }
+        }
+        attr(attrs, key)
+    };
+    let paint = |v: &str, cur: Option<u32>| -> Option<u32> {
+        let v = v.trim();
+        if v == "none" || v == "transparent" {
+            None
+        } else if v == "currentColor" || v == "currentcolor" || v == "inherit" {
+            cur.or(Some(0x000000))
+        } else if let Some(id) = v.strip_prefix("url(").and_then(|x| x.split(')').next()) {
+            let id = id.trim().trim_matches(|ch| ch == '\'' || ch == '"').trim_start_matches('#');
+            grads.iter().find(|g| g.0 == id).map(|g| g.1).or(Some(0x808080))
+        } else {
+            color(v).or(cur)
+        }
+    };
+    if let Some(v) = get("fill") {
+        c.fill = paint(&v, p.fill);
+    }
+    if let Some(v) = get("stroke") {
+        c.stroke = paint(&v, p.stroke);
+    }
+    if let Some(v) = get("stroke-width").and_then(|s| num(strip_unit(&s))) {
+        c.sw = v;
+    }
+    if let Some(t) = attr(attrs, "transform") {
+        c.m = mul(c.m, parse_transform(&t));
+    }
+    if get("display").is_some_and(|d| d == "none") || get("visibility").is_some_and(|d| d == "hidden") {
+        c.skip = true;
+    }
+    c
+}
+
+/// Gradientlar: id → birinçi va oxirgi stop ranglarining örtaçasi
+fn gradient_colors(text: &str) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut pos = 0;
+    let mut cur: Option<(String, Vec<u32>)> = None;
+    while let Some((name, attrs, next, close, _)) = next_tag2(text, pos) {
+        pos = next;
+        if (name == "linearGradient" || name == "radialGradient") && !close {
+            if let Some((id, st)) = cur.take() {
+                if let (Some(a), Some(b)) = (st.first(), st.last()) {
+                    out.push((id, avg(*a, *b)));
+                }
+            }
+            cur = Some((attr(&attrs, "id").unwrap_or_default(), Vec::new()));
+        } else if name == "stop" {
+            if let Some((_, st)) = cur.as_mut() {
+                let sc = attr(&attrs, "stop-color").or_else(|| {
+                    attr(&attrs, "style").and_then(|s| s.split(';').find_map(|p| p.split_once(':').filter(|(k, _)| k.trim() == "stop-color").map(|(_, v)| String::from(v.trim()))))
+                });
+                if let Some(c) = sc.and_then(|v| color(&v)) {
+                    st.push(c);
+                }
+            }
+        } else if close && (name == "linearGradient" || name == "radialGradient") {
+            if let Some((id, st)) = cur.take() {
+                if let (Some(a), Some(b)) = (st.first(), st.last()) {
+                    out.push((id, avg(*a, *b)));
+                }
+            }
+        }
+        if out.len() > 256 {
+            break;
+        }
+    }
+    out
+}
+
+fn avg(a: u32, b: u32) -> u32 {
+    let ch = |s: u32| (((a >> s) & 255) + ((b >> s) & 255)) / 2;
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// Keyingi tag: (nom, atributlar, keyingi pozitsiya, yopiş tagimi, öz-özidan yopiqmi)
+fn next_tag2(text: &str, from: usize) -> Option<(&str, String, usize, bool, bool)> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if bytes.get(i + 1) == Some(&b'!') || bytes.get(i + 1) == Some(&b'?') {
+                // izoh / CDATA / deklaratsiya
+                if text[i..].starts_with("<!--") {
+                    i = text[i..].find("-->").map(|k| i + k + 3).unwrap_or(bytes.len());
+                } else {
+                    while i < bytes.len() && bytes[i] != b'>' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            let close = bytes.get(i + 1) == Some(&b'/');
+            let start = if close { i + 2 } else { i + 1 };
+            let mut j = start;
+            let mut q = 0u8;
+            while j < bytes.len() && (bytes[j] != b'>' || q != 0) {
+                if q == 0 && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    q = bytes[j];
+                } else if q != 0 && bytes[j] == q {
+                    q = 0;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return None;
+            }
+            let inner = &text[start..j];
+            let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
+            let name = &inner[..name_end];
+            let selfc = inner.trim_end().ends_with('/');
+            let attrs = String::from(&inner[name_end..]);
+            return Some((name, attrs, j + 1, close, selfc));
+        }
+        i += 1;
+    }
+    None
 }
 
 fn style(attrs: &str) -> (Option<u32>, Option<u32>, f32) {
@@ -137,9 +377,6 @@ fn style(attrs: &str) -> (Option<u32>, Option<u32>, f32) {
 
 fn mk(subpaths: Vec<Vec<Pt>>, attrs: &str) -> Option<Shape> {
     let (fill, stroke, sw) = style(attrs);
-    if fill.is_none() && stroke.is_none() {
-        return None;
-    }
     Some(Shape { subpaths, fill, stroke, stroke_w: sw, nonzero: true })
 }
 
