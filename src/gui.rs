@@ -13766,11 +13766,13 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                                     let bwp = if x.bw > 0.0 { lpx(x.bw).max(1) } else { 0 };
                                     ins.max(2 * (pp + bwp)) + lpx(x.bx.ml.max(0.0)) + lpx(x.bx.mr.max(0.0)) + 1
                                 });
+                                // elementning gorizontal marginlari: töla enga çözilgan quti `full - ml - mr` eni
+                                let mm = ibox.as_ref().map_or(0, |x| lpx(x.bx.ml.max(0.0)) + lpx(x.bx.mr.max(0.0)));
                                 if b0.align != 0 {
                                     iw + ins
                                 } else {
-                                    let ir = if ir + 1 >= full { iw + ins } else { ir };
-                                    if dr + 1 >= full { ir } else { dr.max(ir) }
+                                    let ir = if ir + 1 + mm >= full { iw + ins } else { ir };
+                                    if dr + 1 + mm >= full { ir } else { dr.max(ir) }
                                 }
                             } else if c.1[0].fgrow > 0.0 { ir } else { dr };
                             r.max(u * 2).min(full)

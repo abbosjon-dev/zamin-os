@@ -308,6 +308,11 @@ matn uni aylanib oqadi; `<li id>` bilan boşlanadigan flex elementlari (maqola a
 
 ![Wikipedia maqolasi: infobox va asboblar qatori](docs/web-real-wiki2.png)
 
+Flex elementlari mazmun enida (`flex-grow: 0`), gorizontal `margin` bilan ham; `justify-content:
+flex-end / end` ortgan joyni çapga qoldiradi:
+
+![Flex elementlari mazmun enida](docs/web-flex-content.png)
+
 Ichma-ich flex / grid: element içidagi flex qatori, grid ustunidagi float va absolyut bezaklar
 öz joyida; yopiq açiluvçi menyular (`visibility: hidden` + `position: absolute`) joy egallamaydi:
 
