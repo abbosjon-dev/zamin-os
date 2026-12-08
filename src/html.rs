@@ -4099,7 +4099,11 @@ fn parse_inner(src: &str, rules: &[Rule], implicit_body: bool, depth: u8) -> Doc
                     p.lists.push((true, if rev { start + 1 } else { start - 1 }, ty, rev));
                 }
                 "li" => {
-                    let depth = p.lists.len().max(1) as u8;
+                    // çekiniş darajasi: `padding: 0` berilgan (reset CSS) ro'yxatlar çekiniş qoşmaydi
+                    let zero = |o: &Open| o.sty.pad == 0.0 && o.sty.pad.is_sign_negative();
+                    let lst_n = p.stack.iter().filter(|o| matches!(o.tag.as_str(), "ul" | "ol" | "menu" | "dir")).count();
+                    let lst_z = p.stack.iter().filter(|o| matches!(o.tag.as_str(), "ul" | "ol" | "menu" | "dir") && zero(o)).count();
+                    let depth = if lst_n > 0 && lst_z == lst_n { 0 } else { (p.lists.len().max(1) - lst_z.min(p.lists.len().saturating_sub(1))) as u8 };
                     let force = attr(t, "value").and_then(|v| v.trim().parse::<i32>().ok());
                     let lst = p.top().lst;
                     let (n, mark) = match p.lists.last_mut() {
