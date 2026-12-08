@@ -298,6 +298,7 @@ pub struct BoxX {
     pub pchild: f32,       // perspective xossasi: bolalarning 3D burilişlari uçun (px)
     pub mwcap: bool,       // maxw faqat max-width dan (çegara, aniq en emas)
     pub shrink: bool,      // display: inline-flex / inline-grid — quti mazmun enida
+    pub hpct: bool,        // height foizda berilgan (ota balandligi aniq bölmasa — auto)
     pub btrans: bool,      // border-color: transparent — çegara joyi bor, çizilmaydi
     pub clipt: bool,       // background-clip: text
     pub bga: u8,           // fon rangi alfasi (0 — şaffof emas): rgba() / #rrggbbaa
@@ -313,7 +314,7 @@ pub const BL_DIFFERENCE: u8 = 6;
 pub const BL_EXCLUSION: u8 = 7;
 
 impl BoxX {
-    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0, mwcap: false, shrink: false, btrans: false };
+    pub const NONE: BoxX = BoxX { padv: None, ml: 0.0, mr: 0.0, bgimg: None, bsty: 0, hot: false, minw: 0.0, maxh: None, lclamp: 0, ccount: 0, cgap: 0.0, rspan: 0, ol: None, bdf: 0.0, blend: 0, clipt: false, bga: 0, pchild: 0.0, mwcap: false, shrink: false, btrans: false, hpct: false };
 }
 
 /// background-image: url(...) — manzil xeşi, ölçam (0 — auto, 1 — cover, 2 — contain, 3 — eni px),
@@ -3867,6 +3868,7 @@ pub fn apply(s: &mut Sty, prop: &str, val: &str, parent: f32) {
             let v = v.filter(|x| x.0 > 0.0);
             if prop == "height" {
                 s.h = v;
+                s.bx.hpct = low.ends_with('%');
             } else {
                 s.minh = v;
             }
@@ -4464,6 +4466,16 @@ pub fn compute_v(parent: &Sty, pvars: &Vars, rules: &[Rule], el: &ElRef, ancesto
     // visibility: hidden / opacity: 0 + position: absolute / fixed (yoki height: 0 + overflow: hidden) —
     // oqimda joy olmaydi, körinmaydi: display: none kabi (yopiq açiluvçi menyular: Wikipedia, GitHub)
     if (s.invis || s.opacity <= 0.0) && (s.pos >= 2 || s.ovf == 1 && s.h.is_some_and(|h| h.0 <= 0.0 && !h.1)) {
+        s.hidden = true;
+    }
+    // height: N% — ota balandligi aniq bölmasa hisoblanmaydi (auto): ölçami mazmunga bog'liq ota
+    // içida 100% kö'riş maydoni balandligi emas (GitHub sarlavhasi butun ekranni qoplardi)
+    if s.bx.hpct && s.h.is_some() && s.pos < 2 && parent.h.is_none() && !matches!(el.tag, "html" | "body") {
+        s.h = None;
+        s.bx.hpct = false;
+    }
+    // "faqat ekran öqiş dasturi uçun" (.sr-only / .visually-hidden): absolyut, 1×1 px va overflow: hidden
+    if s.pos >= 2 && s.ovf == 1 && s.h.is_some_and(|h| h.0 <= 1.0 && !h.1) && s.maxw.is_some_and(|w| w.0 <= 1.0 && !w.1 && !s.bx.mwcap) {
         s.hidden = true;
     }
     (s, vars)

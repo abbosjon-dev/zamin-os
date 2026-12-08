@@ -11215,9 +11215,17 @@ fn web_load(url: &str, post: Option<&str>) -> WebRes {
         crate::println!("[veb ] HTML {} KB, {} ms", text.len() / 1024, crate::timer::uptime_ms() - t0);
         // Tashqi CSS
         let mut css = String::new();
-        for (href, media) in crate::html::stylesheet_links(&text).into_iter().filter(|(_, m)| !m.eq_ignore_ascii_case("print")).take(6) {
-            if let Ok((d, _, _)) = web_bytes(&crate::net::http::join(&final_url, &href), None) {
-                if d.len() < 512 * 1024 {
+        // Çegaralar: 24 ta jadval, har biri 1.5 MB gaça, jami 4 MB (GitHub ~20 ta modul CSS ulaydi);
+        // takroriy manzillar bir marta yuklanadi
+        let mut seen_css: Vec<String> = Vec::new();
+        for (href, media) in crate::html::stylesheet_links(&text).into_iter().filter(|(_, m)| !m.eq_ignore_ascii_case("print")).take(24) {
+            let full = crate::net::http::join(&final_url, &href);
+            if seen_css.contains(&full) || css.len() > 4 * 1024 * 1024 {
+                continue;
+            }
+            seen_css.push(full.clone());
+            if let Ok((d, _, _)) = web_bytes(&full, None) {
+                if d.len() < 1536 * 1024 {
                     // media="(max-width: …)" kabi — @media bilan öralib, şart bajarilganda qöllanadi
                     let wrap = !media.is_empty() && !media.eq_ignore_ascii_case("all") && !media.eq_ignore_ascii_case("screen");
                     if wrap {
