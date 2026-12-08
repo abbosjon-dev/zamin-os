@@ -13367,6 +13367,8 @@ static SHRINK_GUARD: crate::sync::SpinLock<Vec<u32>> = crate::sync::SpinLock::ne
 static TAB_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(u32, usize), Vec<usize>>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 static LAY_MEMO: crate::sync::SpinLock<alloc::collections::BTreeMap<(usize, usize, usize, usize, u32, u32), (usize, usize, usize)>> = crate::sync::SpinLock::new(alloc::collections::BTreeMap::new());
 
+/// Tabiiy (max-content) en ölçovi davom etmoqda: içki flex qatorlarida ösuvçi elementlar ham mazmun enida
+static MAXC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static LAY_T0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 const LAY_BUDGET_MS: u64 = 1500;
 
@@ -13380,7 +13382,7 @@ fn lay_measure(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc
 fn lay_measure3(web: &Web, refs: &[&crate::html::Block], w: usize, skip: u32, anc: &[(u32, usize, usize, usize)]) -> (usize, usize, usize) {
     let (Some(f), Some(l)) = (refs.first(), refs.last()) else { return (0, 0, 0) };
     // nusxa bloklar (float / position) manzili qayta işlatilişi mumkin — element raqamlari ham kalitda
-    let key = (*f as *const crate::html::Block as usize, refs.len(), *l as *const crate::html::Block as usize, w, skip, ((f.el as u32) << 16) | l.el as u32);
+    let key = (*f as *const crate::html::Block as usize, refs.len() | (MAXC.load(Ordering::Relaxed) as usize) << 40, *l as *const crate::html::Block as usize, w, skip, ((f.el as u32) << 16) | l.el as u32);
     if let Some(r) = LAY_MEMO.lock().get(&key) {
         return *r;
     }
@@ -13742,14 +13744,17 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
             let wrap = b.fopt & 1 != 0 && b.fmode == 1;
             // Qator (flex / jadval): ösmaydigan va eni berilmagan elementlar mazmun enida
             // (jadval qatorlari — hozirça teng: ustunlar butun jadval bö'yiça mos kelişi kerak)
-            let content_sized = !wrap && b.fmode == 1 && b.ftab == 0 && cols.iter().any(|c| c.1[0].fw.is_none() && c.1[0].fgrow <= 0.0);
+            let maxc = MAXC.load(Ordering::Relaxed);
+            let content_sized = !wrap && b.fmode == 1 && b.ftab == 0 && (maxc || cols.iter().any(|c| c.1[0].fw.is_none() && c.1[0].fgrow <= 0.0));
             let natural: Vec<usize> = if wrap || content_sized {
                 cols.iter()
                     .map(|c| match c.1[0].fw {
                         Some((v, true)) => pcw(full, v, c.1[0].fwpx).min(full),
                         Some((v, false)) => lpx(v).min(full),
                         None => {
+                            let prev = MAXC.swap(true, Ordering::Relaxed);
                             let (ir, dr, iw) = lay_measure3(web, &c.1, full, b.flex, anc);
+                            MAXC.store(prev, Ordering::Relaxed);
                             // flex: 1 (asos 0) — faqat mazmun eni; boşqalari quti foni bilan
                             // qator (wrap'siz): blok qutisi töla enga çöziladi — mazmun eni (ir)
                             let r = if content_sized && !wrap {
@@ -13771,8 +13776,10 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                                 if b0.align != 0 {
                                     iw + ins
                                 } else {
-                                    let ir = if ir + 1 + mm >= full { iw + ins } else { ir };
-                                    if dr + 1 + mm >= full { ir } else { dr.max(ir) }
+                                    // öng çet ölçovi çap marginni öz içiga oladi, öng marginni — yöq
+                                    let mr = ibox.as_ref().map_or(0, |x| lpx(x.bx.mr.max(0.0)));
+                                    let ir = if ir + 1 + mm >= full { iw + ins } else { ir + mr };
+                                    if dr + 1 + mm >= full { ir } else { (dr + mr).max(ir) }
                                 }
                             } else if c.1[0].fgrow > 0.0 { ir } else { dr };
                             r.max(u * 2).min(full)
@@ -14098,14 +14105,15 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                     let statics: Vec<usize> = free.iter().copied().filter(|&k| row[k].1[0].fgrow <= 0.0).collect();
                     let nsum: usize = statics.iter().map(|&k| nat(k)).sum();
                     {
-                        let scale = if nsum > rest && nsum > 0 { rest as f32 / nsum as f32 } else { 1.0 };
+                        // bir necha piksellik yaxlitlaş farqi (ichma-ich ölçov) — qisqartirmaymiz, aks holda matn keraksiz buriladi
+                        let scale = if nsum > rest + u / 2 && nsum > 0 { rest as f32 / nsum as f32 } else { 1.0 };
                         for &k in &statics {
                             widths[k] = ((nat(k) as f32 * scale) as usize).max(u * 2);
                         }
                         let left = rest.saturating_sub(statics.iter().map(|&k| widths[k]).sum());
                         let gs: f32 = growers.iter().map(|&k| row[k].1[0].fgrow).sum::<f32>().max(0.001);
                         for &k in &growers {
-                            widths[k] = ((left as f32 * row[k].1[0].fgrow / gs) as usize).max(u * 2);
+                            widths[k] = if maxc { nat(k).min(left) } else { ((left as f32 * row[k].1[0].fgrow / gs) as usize).max(u * 2) };
                         }
                     }
                 }
@@ -14130,7 +14138,8 @@ fn lay(web: &Web, vis: &[&crate::html::Block], page_pad0: usize, full0: usize, y
                 };
                 let total: usize = widths.iter().sum::<usize>() + gap * (n.saturating_sub(1));
                 let extra = full.saturating_sub(total);
-                let (mut x, step_extra) = match b.fjust {
+                // tabiiy en ölçovida justify-content ta'sir qilmaydi (mazmun çapda — öng çet aniq)
+                let (mut x, step_extra) = match if maxc { 0 } else { b.fjust } {
                     1 => (page_pad + extra / 2, 0),
                     3 => (page_pad + extra, 0),
                     2 if n > 1 => (page_pad, extra / (n - 1)),

@@ -3192,7 +3192,8 @@ impl P {
                 self.flush();
                 let os = self.stack[k].serial;
                 let nb = self.stack[k + 1].nb.min(self.doc.blocks.len());
-                if let Some(b) = self.doc.blocks[nb..].iter_mut().find(|b| b.flex == os) {
+                if let Some(b) = self.doc.blocks[nb..].iter_mut().find(|b| b.flex == os && !b.hidden) {
+                    // (yaşirin bloklar hisoblanmaydi: maketda ular yöq — guruh boşqa blokdan boşlanib qolardi)
                     // element mazmunsiz blokdan boşlangan (masalan, <li id> yakori) — u süzib taşlanmasin,
                     // langar bölib qolsin: aks holda içki konteyner taşqi guruhdan ajralib qoladi
                     if matches!(b.kind, Kind::P | Kind::Li(..)) && b.spans.iter().all(|s| s.text.trim().is_empty() && s.input == NO_EL) {
