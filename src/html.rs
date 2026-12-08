@@ -3192,7 +3192,13 @@ impl P {
                 self.flush();
                 let os = self.stack[k].serial;
                 let nb = self.stack[k + 1].nb.min(self.doc.blocks.len());
-                if !self.doc.blocks[nb..].iter().any(|b| b.flex == os) && self.doc.blocks.len() < 200_000 {
+                if let Some(b) = self.doc.blocks[nb..].iter_mut().find(|b| b.flex == os) {
+                    // element mazmunsiz blokdan boşlangan (masalan, <li id> yakori) — u süzib taşlanmasin,
+                    // langar bölib qolsin: aks holda içki konteyner taşqi guruhdan ajralib qoladi
+                    if matches!(b.kind, Kind::P | Kind::Li(..)) && b.spans.iter().all(|s| s.text.trim().is_empty() && s.input == NO_EL) {
+                        b.anch = true;
+                    }
+                } else if self.doc.blocks.len() < 200_000 {
                     let mut a = self.new_block(Kind::P);
                     a.anch = true;
                     self.doc.blocks.push(a);

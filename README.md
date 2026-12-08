@@ -302,6 +302,12 @@ ustunida joylanadi. Wikipedia: chapda mundarija, örtada maqola, öngda sozlamal
 
 ![Wikipedia uç ustunli maketda](docs/web-real-wiki.png)
 
+SVG: `<g>` guruhlari, `transform` (matrix / translate / scale / rotate / skew), `<defs>` / `clipPath` /
+gradient ta'riflari çizilmaydi, fon shaffof, `currentColor` ota element rangidan. Infobox öngda,
+matn uni aylanib oqadi; `<li id>` bilan boşlanadigan flex elementlari (maqola asboblar qatori) bir qatorda:
+
+![Wikipedia maqolasi: infobox va asboblar qatori](docs/web-real-wiki2.png)
+
 Ichma-ich flex / grid: element içidagi flex qatori, grid ustunidagi float va absolyut bezaklar
 öz joyida; yopiq açiluvçi menyular (`visibility: hidden` + `position: absolute`) joy egallamaydi:
 
